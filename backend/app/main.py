@@ -1,6 +1,7 @@
 import hmac
 import os
 import re
+import time
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -653,6 +654,7 @@ app.include_router(admin_database.router)
 _pos_error = None
 _pos_app = None
 _pos_loaded = False
+_pos_failed_at = 0.0
 
 
 @app.on_event("startup")
@@ -700,9 +702,16 @@ def _start_search_sync():
 
 def _pos_asgi():
     """The mounted shop, built on demand and kept for the life of the instance."""
-    global _pos_app, _pos_error, _pos_loaded
+    global _pos_app, _pos_error, _pos_loaded, _pos_failed_at
     if _pos_loaded:
-        return _pos_app
+        # A failed load is tried again after a pause: after a reboot ESSA can
+        # start before PostgreSQL is ready ("the database system is starting
+        # up"), and the store must come back by itself rather than stay down
+        # until somebody restarts ESSA.
+        if _pos_app is None and time.monotonic() - _pos_failed_at > 30:
+            _pos_loaded = False
+        else:
+            return _pos_app
     _pos_loaded = True
     try:
         from .pos_mount import load_pos_app
@@ -714,6 +723,7 @@ def _pos_asgi():
         _pos_app = WSGIMiddleware(flask_app)
     except Exception as exc:                           # noqa: BLE001 — reported, not raised
         _pos_app, _pos_error = None, f"{type(exc).__name__}: {exc}"
+        _pos_failed_at = time.monotonic()
     return _pos_app
 
 

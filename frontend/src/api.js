@@ -351,6 +351,10 @@ export const api = {
   exportUrl: (id, format) => `/api/documents/${id}/export?format=${format}`,
   listSuppliers: () => fetch('/api/suppliers').then(J),
   getSupplier: (id) => fetch(`/api/suppliers/${id}`).then(J),
+  createSupplier: (body) => PJ('/api/suppliers', body),
+  supplierLookup: (field, q) => fetch('/api/suppliers/lookup' + qs({ field, q })).then(J),
+  updateSupplier: (id, body) => fetch(`/api/suppliers/${id}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(J),
   supplierAutofill: (name) => fetch('/api/suppliers/autofill' + qs({ name })).then(J),
 
   // purchases / GRN
@@ -641,6 +645,11 @@ export const api = {
   categories: (q) => fetch('/api/masters/categories' + (q ? '?q=' + encodeURIComponent(q) : '')).then(J),
   agents: () => fetch('/api/masters/agents').then(J),
   transports: () => fetch('/api/masters/transports').then(J),
+  addAgent: (body) => PJ('/api/masters/agents', body),
+  addTransport: (body) => PJ('/api/masters/transports', body),
+  partyLookup: (kind, field, q) => fetch(`/api/masters/${kind}/lookup` + qs({ field, q })).then(J),
+  updateParty: (kind, id, body) => fetch(`/api/masters/${kind}/${id}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(J),
   // the small keyed dropdown lists (company, city, rack, section, modes, …)
   masterOptions: () => fetch('/api/masters/options').then(J),
   addMasterOption: (kind, value) => fetch('/api/masters/options', {

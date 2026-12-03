@@ -28,11 +28,11 @@ def main():
     db = SessionLocal()
     try:
         print("    locations:", locations.sync(db))
-        for doc, column, prefix in (("sku", models.Product.sku, "ESSA-"),
+        for doc, column, prefix in (("sku", models.Product.sku, "TQ-"),
                                     ("purchase_order", models.PurchaseOrder.po_no, "PO-"),
                                     ("debit_note", models.PurchaseReturn.code, "PR-")):
             start = _next(db, column, prefix)
-            numbering.upsert(db, doc, start=start)
+            numbering.upsert(db, doc, start=start, prefix=prefix)
             print(f"    {doc:15s} next number {start}")
         db.commit()
     finally:

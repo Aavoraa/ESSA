@@ -1,6 +1,8 @@
+import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session, selectinload
 from ..database import get_db
@@ -33,6 +35,139 @@ def list_suppliers(db: Session = Depends(get_db)):
             "document_count": int(doc_counts.get(s.id, 0)),
         })
     return out
+
+
+class SupplierIn(BaseModel):
+    name: str
+    gstin: Optional[str] = None
+    pan: Optional[str] = None
+    state: Optional[str] = None
+    address: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[str] = None
+
+
+_GSTIN = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]$")
+
+
+@router.post("")
+def create_supplier(body: SupplierIn, db: Session = Depends(get_db)):
+    """A supplier keyed in by hand: one that has not sent an invoice yet, or one
+    the extractor never met. Refused when the name or GSTIN is already on file,
+    so a second copy of a supplier can't split its bills and balance in two."""
+    clean = lambda v: (v or "").strip() or None     # noqa: E731
+    name = " ".join((body.name or "").split())
+    if not name:
+        raise HTTPException(400, "Type the supplier's name.")
+    gstin = (clean(body.gstin) or "").upper().replace(" ", "") or None
+    if gstin and not _GSTIN.match(gstin):
+        raise HTTPException(400, "That GSTIN is not valid: it must be 15 characters, like 33AABCT1234F1Z5.")
+    same = db.query(models.Supplier).filter(func.lower(models.Supplier.name) == name.lower()).first()
+    if same:
+        raise HTTPException(409, f"A supplier named '{same.name}' already exists.")
+    if gstin:
+        same = db.query(models.Supplier).filter(models.Supplier.gstin == gstin).first()
+        if same:
+            raise HTTPException(409, f"GSTIN {gstin} is already on file for '{same.name}'.")
+    s = models.Supplier(
+        name=name, gstin=gstin,
+        pan=(clean(body.pan) or "").upper() or (gstin[2:12] if gstin else None),
+        state=clean(body.state), state_code=gstin[:2] if gstin else None,
+        address=clean(body.address), phone=clean(body.phone), email=clean(body.email),
+        bank={}, aliases=[])
+    db.add(s)
+    db.commit()
+    return {"id": s.id, "name": s.name}
+
+
+def _card(s, extra: dict) -> dict:
+    """One supplier as the New / Edit supplier form holds it: the master row, with
+    what the old software's record adds (contact person, city, pincode) folded in
+    where the master row is blank."""
+    out = {k: getattr(s, k) or "" for k in ("name", "gstin", "pan", "state", "address", "phone", "email")}
+    for k, src in (("phone", "contact_no"), ("email", "email"), ("state", "state")):
+        if not out[k] and extra.get(src):
+            out[k] = str(extra[src])
+    out["contact_person"] = str(extra.get("contact_person") or "")
+    out["city"] = str(extra.get("city") or "")
+    out["pincode"] = str(extra.get("pincode") or "")
+    out["bank"] = {k: v for k, v in (s.bank or {}).items() if not _blank(v)}
+    out["id"] = s.id
+    return out
+
+
+@router.get("/lookup")
+def lookup(q: str = "", field: str = "name", db: Session = Depends(get_db)):
+    """Suppliers already on record that match what is being typed in ONE field of
+    the supplier form - the name, GSTIN, PAN or phone - with everything known
+    about each, so picking one fills every other field. The records are the
+    supplier master (which holds the old software's suppliers since the
+    migration) and the old software's own supplier record kept beside it."""
+    q = " ".join((q or "").split())
+    if len(q) < 2:
+        return []
+    S = models.Supplier
+    low = q.lower()
+    if field == "gstin":
+        g = q.upper().replace(" ", "")
+        rows = db.query(S).filter(S.gstin.like(g + "%")).order_by(S.name).limit(8).all()
+    elif field == "pan":
+        p = q.upper().replace(" ", "")
+        rows = db.query(S).filter(func.upper(S.pan).like(p + "%")).order_by(S.name).limit(8).all()
+    elif field == "phone":
+        digits = re.sub(r"\D", "", q)
+        if len(digits) < 4:
+            return []
+        rows = db.query(S).filter(func.regexp_replace(func.coalesce(S.phone, ""), r"\D", "", "g")
+                                  .like(f"%{digits}%")).order_by(S.name).limit(8).all() \
+            if db.bind.dialect.name == "postgresql" else \
+            [s for s in db.query(S).filter(S.phone.isnot(None)).all()
+             if digits in re.sub(r"\D", "", s.phone or "")][:8]
+    else:
+        # names that START with what was typed first, then names containing it
+        starts = db.query(S).filter(func.lower(S.name).like(low + "%")).order_by(S.name).limit(8).all()
+        rows = starts + [s for s in db.query(S).filter(func.lower(S.name).like(f"%{low}%"))
+                         .order_by(S.name).limit(16).all() if s not in starts]
+        rows = rows[:8]
+    if not rows:
+        return []
+    extra = {}
+    for m in (db.query(models.MasterRecord)
+              .filter(models.MasterRecord.master == "supplier",
+                      func.lower(models.MasterRecord.name).in_([r.name.lower() for r in rows])).all()):
+        extra.setdefault(m.name.lower(), m.data or {})
+    return [_card(s, extra.get(s.name.lower(), {})) for s in rows]
+
+
+@router.put("/{supplier_id}")
+def update_supplier(supplier_id: int, body: SupplierIn, db: Session = Depends(get_db)):
+    """Corrections to a supplier already on file, from the same form. Only the
+    fields typed are changed; a blank field leaves what is there."""
+    s = db.get(models.Supplier, supplier_id)
+    if not s:
+        raise HTTPException(404, "No such supplier.")
+    name = " ".join((body.name or "").split())
+    if name and name.lower() != s.name.lower():
+        same = db.query(models.Supplier).filter(func.lower(models.Supplier.name) == name.lower(),
+                                                models.Supplier.id != s.id).first()
+        if same:
+            raise HTTPException(409, f"A supplier named '{same.name}' already exists.")
+        s.name = name
+    gstin = (body.gstin or "").strip().upper().replace(" ", "") or None
+    if gstin and gstin != s.gstin:
+        if not _GSTIN.match(gstin):
+            raise HTTPException(400, "That GSTIN is not valid: it must be 15 characters, like 33AABCT1234F1Z5.")
+        same = db.query(models.Supplier).filter(models.Supplier.gstin == gstin,
+                                                models.Supplier.id != s.id).first()
+        if same:
+            raise HTTPException(409, f"GSTIN {gstin} is already on file for '{same.name}'.")
+        s.gstin, s.state_code = gstin, gstin[:2]
+    for k in ("pan", "state", "address", "phone", "email"):
+        v = (getattr(body, k) or "").strip()
+        if v:
+            setattr(s, k, v.upper() if k == "pan" else v)
+    db.commit()
+    return {"id": s.id, "name": s.name}
 
 
 def _business(db: Session, s):

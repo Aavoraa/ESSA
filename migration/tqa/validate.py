@@ -25,7 +25,25 @@ from pathlib import Path
 
 import psycopg2
 
-OUT = Path(__file__).resolve().parent / "output"
+def _writable_output() -> Path:
+    """Where the reports go: the output folder beside the tools, or, when that is
+    not writable (an installed ESSA under Program Files), ProgramData/ESSA/
+    migration-output, so no administrator window is needed."""
+    import os
+    here = Path(__file__).resolve().parent / "output"
+    try:
+        here.mkdir(parents=True, exist_ok=True)
+        probe = here / ".write-test"
+        probe.write_text("ok")
+        probe.unlink()
+        return here
+    except OSError:
+        alt = Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "ESSA" / "migration-output"
+        alt.mkdir(parents=True, exist_ok=True)
+        return alt
+
+
+OUT = _writable_output()
 
 #: (entity, legacy query, ESSA query, hard) — each query returns (rows, amount, qty).
 #: `hard` checks must agree exactly; the others are reported with the reason they differ.
@@ -206,6 +224,8 @@ def main() -> int:
     print(f"reports written to {OUT}")
     if failed:
         print(f"{failed} HARD CHECK(S) FAILED")
+    else:
+        print("no HARD check failed")
     return 1 if failed else 0
 
 

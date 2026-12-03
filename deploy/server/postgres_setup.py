@@ -360,7 +360,17 @@ def adopt(a, admin_pw: str) -> str:
          WHERE n.nspname = ANY(%(s)s) AND t.typtype IN ('e', 'd')
     """, {"s": list(ESSA_SCHEMAS)})
     objects = [o for o in cur.fetchall() if o[3] != a.app_user]
-    undo = os.path.join(HERE, time.strftime(f"owners-before-adopt-{a.db}-%Y%m%d-%H%M%S.sql"))
+    # beside this script, or - when that is read-only (installed under Program
+    # Files) - in ProgramData\ESSA, which the server setup also uses
+    undo_dir = HERE
+    try:                                        # os.access cannot see Windows ACLs
+        probe = os.path.join(HERE, ".write-test")
+        open(probe, "w").close()
+        os.remove(probe)
+    except OSError:
+        undo_dir = os.path.join(os.environ.get("PROGRAMDATA") or r"C:\ProgramData", "ESSA")
+        os.makedirs(undo_dir, exist_ok=True)
+    undo = os.path.join(undo_dir, time.strftime(f"owners-before-adopt-{a.db}-%Y%m%d-%H%M%S.sql"))
     with open(undo, "w", encoding="utf-8") as f:
         f.write(f"-- Owners before postgres_setup adopt. Run as {a.admin_user} in database {a.db} to put them back.\n")
         f.write(f"ALTER DATABASE {sql.Identifier(a.db).as_string(conn)} OWNER TO {sql.Identifier(db_owner).as_string(conn)};\n")

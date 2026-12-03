@@ -102,12 +102,12 @@ left join lateral (select * from migration.grn_line g where g.item_id = m.item_i
 left join lateral (select min(created) created from migration.grn_line g
                    where g.item_id = m.item_id and g.design = m.design) fg on true;
 
--- SKUs in ESSA's own format (numbering.DOCS["sku"]: ESSA- + 5-digit padding),
+-- SKUs: TQ- + 5-digit padding (ESSA's own format, numbering.DOCS["sku"], with Taqua's prefix),
 -- oldest product first so the numbers read in the order the goods arrived
 create temp table prod as
 select ps.*, i.*,
        -- lpad TRUNCATES past its width, so pad to at least 5, never to exactly 5
-       'ESSA-' || migration.pad(row_number() over (order by ps.first_seen nulls last, ps.item_id, ps.design), 5) sku
+       'TQ-' || migration.pad(row_number() over (order by ps.first_seen nulls last, ps.item_id, ps.design), 5) sku
 from prod_src ps left join item i on i.id = ps.item_id;
 
 -- a variant whose item row is gone cannot be described

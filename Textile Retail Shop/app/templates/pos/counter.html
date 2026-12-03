@@ -692,9 +692,11 @@ function addProduct(p){
   const waiting = awaitingKey && lineOf(awaitingKey);
   if (waiting && waiting.product_id === pid && !waiting.staff){
     waiting.qty += 1;
+    if (p.piece){ waiting.pieces = [...(waiting.pieces || []), p.piece]; waiting.barc = waiting.pieces.join(', '); }
   } else {
     const key = 'L' + (++lineSeq);
-    lines.push({key, product_id: pid, name: p.name, sku: p.sku, barc: p.barcode || p.sku,
+    lines.push({key, product_id: pid, name: p.name, sku: p.sku, barc: p.piece || p.barcode || p.sku,
+                pieces: p.piece ? [p.piece] : [],
                 price: parseFloat(p.price), gst: parseFloat(p.gst), qty: 1, stock, staff: null, pct: 0, unit: p.unit,
                 addin: 0});
     awaitingKey = key;
@@ -951,8 +953,9 @@ function entryCommit(){
   if (!lines.length) refreshBillNumber();
   const twin = lines.find((x) => x.product_id === pid && x.staff && x.staff.id === who.id && x.price === price
                                  && clampPct(x.pct) === pct && clampPct(x.addin) === addin);
-  if (twin) twin.qty += qty;
-  else lines.push({key: 'L' + (++lineSeq), product_id: pid, name: p.name, sku: p.sku, barc: p.barcode || p.sku,
+  if (twin){ twin.qty += qty; if (p.piece){ twin.pieces = [...(twin.pieces || []), p.piece]; twin.barc = twin.pieces.join(', '); } }
+  else lines.push({key: 'L' + (++lineSeq), product_id: pid, name: p.name, sku: p.sku, barc: p.piece || p.barcode || p.sku,
+                   pieces: p.piece ? [p.piece] : [],
                    price, gst: parseFloat(p.gst), qty, stock, pct, addin, unit: p.unit,
                    staff: {id: who.id, code: who.code, name: who.name}});
   say(`${p.name} × ${qty} → ${who.code}`);
@@ -1414,7 +1417,8 @@ $('goSettle').onclick = async () => {
     // Paid lines only, each with who sold it; free items are the server's to work out.
     items: lines.map((l) => ({product_id: l.product_id, quantity: l.qty, unit_price: l.price,
                               discount_pct: lineMath(l).manualEff,
-                              staff_id: l.staff ? l.staff.id : null})),
+                              staff_id: l.staff ? l.staff.id : null,
+                              piece: (l.pieces || []).join(', ') || null})),
   };
   try {
     const j = await (await fetch("{{ url_for('pos.checkout') }}", {

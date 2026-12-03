@@ -608,7 +608,33 @@ def sync_if_stale():
 
 # ---- the one scan entry point ------------------------------------------------
 
+#: SKU prefixes renamed after tags were printed (see the warehouse's
+#: services/sku_prefix): an old ESSA-… tag is retried as TQ-…. Carton codes
+#: (ESSA-B-…) were not renamed.
+RENAMED_PREFIXES = {"ESSA-": "TQ-"}
+
+
+def renamed_code(code):
+    """The same scan under the new SKU prefix, or None when nothing was renamed."""
+    import re
+    s = str(code or "")
+    for old, new in RENAMED_PREFIXES.items():
+        t = re.sub(r"(^|\|)" + re.escape(old) + r"(?!B-)", lambda m: m.group(1) + new, s, flags=re.I)
+        if t != s:
+            return t
+    return None
+
+
 def resolve_scan(code, allow_import=True):
+    """The shop product a scan means, or None. A tag printed before the SKU
+    prefix changed is retried under the new one."""
+    p = _resolve_scan(code, allow_import)
+    if p is None and renamed_code(str(code or "").strip()):
+        p = _resolve_scan(renamed_code(str(code or "").strip()), allow_import)
+    return p
+
+
+def _resolve_scan(code, allow_import=True):
     """The shop product a scan means, or None.
 
     Accepts a shop SKU, a printed barcode, a warehouse QR payload (`E1|…` or

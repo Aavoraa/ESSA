@@ -3321,12 +3321,23 @@ function Suppliers({ toast }) {
       && yesNo(f.docs, s.document_count > 0)
       && (!f.tax_mode || s.tax_mode === f.tax_mode))
   const supPage = usePaged(supShown, 50)
+  const [adding, setAdding] = useState(false)
+  const added = (s, updated) => {
+    setAdding(false)
+    api.listSuppliers().then(setList)
+    setSel(s.id)
+    if (updated) api.getSupplier(s.id).then(setDetail)
+    toast(updated ? `Supplier '${s.name}' updated` : `Supplier '${s.name}' added`, 'ok')
+  }
   return (
     <div className="body">
+      {adding && <NewSupplier toast={toast} onClose={() => setAdding(false)} onSaved={added} />}
       <Sidebar id="suppliers" label="Suppliers">
         <div className="head"><h3>Suppliers · {flt.active || q
           ? `${supShown.length.toLocaleString('en-IN')} of ${list.length.toLocaleString('en-IN')}`
-          : list.length.toLocaleString('en-IN')}</h3></div>
+          : list.length.toLocaleString('en-IN')}</h3>
+          <button className="btn primary" style={{ padding: '4px 10px' }}
+            onClick={() => setAdding(true)}>+ New</button></div>
         <SideTools q={q} setQ={setQ} placeholder="Search name, GSTIN, state…" flt={flt} />
         <FilterPanel open={flt.open} active={flt.active} onClear={flt.clear}>
           <FilterSelect label="State" value={f.state} onChange={(v) => flt.set('state', v)}
@@ -3359,6 +3370,235 @@ function Suppliers({ toast }) {
         <SupplierDetail d={detail} />
       ) : <div className="empty">Select a supplier to see its details.</div>}
     </div>
+  )
+}
+
+// GST state codes: the first two digits of a GSTIN name the state
+const GST_STATES = {
+  '01': 'Jammu & Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh',
+  '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh',
+  '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur',
+  '15': 'Mizoram', '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal',
+  '20': 'Jharkhand', '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat',
+  '26': 'Dadra & Nagar Haveli and Daman & Diu', '27': 'Maharashtra', '29': 'Karnataka', '30': 'Goa',
+  '31': 'Lakshadweep', '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry',
+  '35': 'Andaman & Nicobar Islands', '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh',
+}
+
+// An input that looks the typed value up in the old records as you type, lists
+// what matches under the box, and hands the picked record back so the form can
+// fill every OTHER field from it. A record whose `field` equals exactly what was
+// typed (a full GSTIN, the exact name) is picked by itself — no click needed.
+//   search(q) -> Promise<[record]>     render(record) -> [title, detail]
+const normLook = (s) => String(s ?? '').toLowerCase().replace(/[\s\-+]/g, '')
+function LookupField({ label, value, onChange, search, onPick, render, exactKey, note, wide, autoFocus, placeholder }) {
+  const [hits, setHits] = useState([])
+  const [open, setOpen] = useState(false)
+  const [at, setAt] = useState(0)
+  const typed = useRef(false)          // only look up what the person typed, not a fill
+  const lastPicked = useRef(null)
+  useEffect(() => {
+    if (!typed.current) return
+    const q = String(value || '').trim()
+    if (q.length < 2) { setHits([]); setOpen(false); return }
+    let live = true
+    const t = setTimeout(() => {
+      search(q).then((rows) => {
+        if (!live) return
+        rows = rows || []
+        setHits(rows); setAt(0); setOpen(rows.length > 0)
+        const exact = exactKey && rows.filter((r) => normLook(r[exactKey]) === normLook(q))
+        if (exact && exact.length === 1 && lastPicked.current !== exact[0].id) {
+          lastPicked.current = exact[0].id
+          typed.current = false
+          setOpen(false)
+          onPick(exact[0])
+        }
+      }).catch(() => {})
+    }, 250)
+    return () => { live = false; clearTimeout(t) }
+  }, [value])     // eslint-disable-line react-hooks/exhaustive-deps
+  const pick = (r) => {
+    lastPicked.current = r.id
+    typed.current = false
+    setOpen(false)
+    onPick(r)
+  }
+  const keys = (e) => {
+    if (!open || !hits.length) return
+    if (e.key === 'ArrowDown') { e.preventDefault(); setAt((i) => Math.min(i + 1, hits.length - 1)) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setAt((i) => Math.max(i - 1, 0)) }
+    else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); pick(hits[at]) }
+    else if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) }
+  }
+  return (
+    <div className="field lookfield" style={{ position: 'relative', ...(wide ? { gridColumn: '1 / -1' } : null) }}>
+      <label>{label}</label>
+      <input value={value ?? ''} autoFocus={autoFocus} placeholder={placeholder} autoComplete="off"
+        onChange={(e) => { typed.current = true; onChange(e.target.value) }}
+        onKeyDown={keys} onFocus={() => hits.length && typed.current && setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 150)} />
+      {note && <div className="srcnote">{note}</div>}
+      {open && (
+        <div className="lookpop" role="listbox">
+          <div className="lookhead">Found in the old records: pick one to fill the form</div>
+          {hits.map((r, i) => {
+            const [t, d] = render(r)
+            return (
+              <div key={r.id} role="option" aria-selected={i === at}
+                className={'lookrow' + (i === at ? ' on' : '')}
+                onMouseDown={(e) => { e.preventDefault(); pick(r) }} onMouseEnter={() => setAt(i)}>
+                <b>{t}</b>{d && <span>{d}</span>}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// A supplier keyed in by hand. Type into ANY one of name, GSTIN, PAN or phone and
+// the suppliers already on record (the old software's included, since the
+// migration) that match are listed; picking one fills every other field. A
+// picked supplier is already on file, so saving then updates it instead of
+// making a second copy. A brand-new one is saved as new; the GSTIN alone still
+// fills its state and PAN.
+function NewSupplier({ toast, onClose, onSaved }) {
+  const blank = { name: '', gstin: '', pan: '', state: '', phone: '', email: '', address: '' }
+  const [v, setV] = useState(blank)
+  const [existing, setExisting] = useState(null)     // the record picked from the old data
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const fill = (r) => {
+    setV({ name: r.name || '', gstin: r.gstin || '',
+      pan: r.pan || (r.gstin ? r.gstin.slice(2, 12) : ''),
+      state: r.state || GST_STATES[(r.gstin || '').slice(0, 2)] || '',
+      phone: r.phone || '', email: r.email || '',
+      // the old records keep the address on several lines; the box is one line
+      address: (r.address || '').split(/\s*\n\s*/).map((x) => x.replace(/,\s*$/, '')).filter(Boolean).join(', ') })
+    setExisting(r); setErr('')
+  }
+  const look = (field) => (q) => api.supplierLookup(field, q)
+  const show = (r) => [r.name, [r.gstin, r.phone, r.state].filter(Boolean).join(' · ')]
+  const set = (k) => (x) => setV((o) => {
+    const n = { ...o, [k]: x }
+    if (k === 'gstin') {
+      const g = x.toUpperCase().replace(/\s/g, '')
+      n.gstin = g
+      if (g.length >= 2 && GST_STATES[g.slice(0, 2)] && (!o.state || o.state === GST_STATES[o.gstin.slice(0, 2)]))
+        n.state = GST_STATES[g.slice(0, 2)]
+      if (g.length >= 12 && (!o.pan || o.pan === o.gstin.slice(2, 12))) n.pan = g.slice(2, 12)
+    }
+    return n
+  })
+  const save = async () => {
+    if (!v.name.trim()) { setErr("Type the supplier's name."); return }
+    setBusy(true); setErr('')
+    try { onSaved(existing ? await api.updateSupplier(existing.id, v) : await api.createSupplier(v), !!existing) }
+    catch (e) { setErr(e.detail || 'Could not save the supplier'); setBusy(false) }
+  }
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal" style={{ width: 'min(620px, 100%)' }} onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === 'Escape') onClose(); if (e.key === 'Enter' && e.target.tagName === 'INPUT') save() }}>
+        <div className="modal-head">
+          <b>{existing ? 'Supplier on file' : 'New supplier'}</b>
+          <button className="modal-x" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          {existing
+            ? <div className="lookbanner">Filled from <b>{existing.name}</b>, already on file
+                {existing.contact_person ? ` · contact ${existing.contact_person}` : ''}
+                {existing.bank?.name ? ` · bank ${existing.bank.name}${existing.bank.account_no ? ' ' + existing.bank.account_no : ''}` : ''}.
+                {' '}Saving updates this supplier.
+                <button className="link" onClick={() => { setExisting(null); setV(blank) }}>Start a new one instead</button></div>
+            : <div className="small" style={{ color: 'var(--muted)', marginBottom: 10 }}>
+                Type the name, GSTIN, PAN or phone. Matching suppliers from the old records are listed, and picking one fills the rest.</div>}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))', gap: '10px 14px' }}>
+            <LookupField label="Supplier name *" value={v.name} onChange={set('name')} wide autoFocus
+              search={look('name')} onPick={fill} render={show} exactKey="name" />
+            <LookupField label="GSTIN" value={v.gstin} onChange={set('gstin')} note="Fills the state and PAN"
+              search={look('gstin')} onPick={fill} render={show} exactKey="gstin" />
+            <LookupField label="PAN" value={v.pan} onChange={(x) => set('pan')(x.toUpperCase())}
+              search={look('pan')} onPick={fill} render={show} exactKey="pan" />
+            <Field label="State" value={v.state} onChange={set('state')} list={Object.values(GST_STATES)} />
+            <LookupField label="Phone" value={v.phone} onChange={set('phone')}
+              search={look('phone')} onPick={fill} render={show} exactKey="phone" />
+            <Field label="Email" value={v.email} onChange={set('email')} wide />
+            <Field label="Address" value={v.address} onChange={set('address')} wide />
+          </div>
+          {err && <div className="flagnote" style={{ marginTop: 10 }}>⚠ {err}</div>}
+        </div>
+        <div className="modal-foot" style={{ justifyContent: 'flex-end' }}>
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn primary" disabled={busy} onClick={save}>
+            {busy ? 'Saving…' : existing ? 'Save changes' : 'Save supplier'}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// Adding an agent / agency or a transporter by hand, on its master screen.
+// Until now these lists only filled themselves from what was read off invoices
+// and LR pages, so a new agency couldn't be picked until a document named it.
+// Type the name OR the phone: the ones already on record (the old software's
+// included) are listed, and picking one fills the other box and shows what the
+// old record knew (contact person, city, bank). A picked one is already on the
+// list, so the button then saves its phone instead of adding a copy.
+function AddParty({ kind, toast, onAdded }) {
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [existing, setExisting] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const what = kind === 'agents' ? 'agent / agency' : 'transporter'
+  const fill = (r) => { setName(r.name || ''); setPhone(r.phone || ''); setExisting(r) }
+  const look = (field) => (q) => api.partyLookup(kind, field, q)
+  const show = (r) => [r.name, [r.phone, r.contact_person, r.city].filter(Boolean).join(' · ')]
+  const reset = () => { setName(''); setPhone(''); setExisting(null) }
+  const save = async (e) => {
+    e.preventDefault()
+    if (!name.trim()) { toast(`Type the ${what}'s name`, 'err'); return }
+    setBusy(true)
+    try {
+      if (existing) {
+        await api.updateParty(kind, existing.id, { name: existing.name, phone })
+        toast(`Saved ${existing.name}`, 'ok')
+      } else {
+        await (kind === 'agents' ? api.addAgent : api.addTransport)({ name, phone })
+        toast(`Added ${name.trim()}`, 'ok')
+      }
+      reset()
+      onAdded()
+    } catch (err) { toast(err.detail || `Could not save the ${what}`, 'err') }
+    setBusy(false)
+  }
+  return (
+    <form onSubmit={save} style={{ marginBottom: 14, maxWidth: 680 }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <div style={{ flex: '2 1 240px' }}>
+          <LookupField label={`New ${what} *`} value={name} placeholder="Type a name: matches from the old records appear"
+            onChange={(x) => { setName(x); if (existing && x !== existing.name) setExisting(null) }}
+            search={look('name')} onPick={fill} render={show} exactKey="name" />
+        </div>
+        <div style={{ flex: '1 1 160px' }}>
+          <LookupField label="Phone" value={phone} placeholder="Or type the phone"
+            onChange={setPhone} search={look('phone')} onPick={fill} render={show} exactKey="phone" />
+        </div>
+        <button className="btn primary" disabled={busy} type="submit">
+          {busy ? 'Saving…' : existing ? 'Save phone' : '+ Add'}</button>
+      </div>
+      {existing && (
+        <div className="lookbanner" style={{ marginTop: 8 }}>
+          <b>{existing.name}</b> is already on the list
+          {existing.contact_person ? ` · contact ${existing.contact_person}` : ''}
+          {existing.city ? ` · ${existing.city}` : ''}
+          {existing.bank ? ` · bank ${existing.bank}` : ''}.
+          <button type="button" className="link" onClick={reset}>Clear</button>
+        </div>
+      )}
+    </form>
   )
 }
 
@@ -10603,10 +10843,10 @@ const BUILTIN_MASTERS = [
     'From GRN PRODUCT DETAILS.xlsx — what every product is classified as'],
   ['units', 'Unit Types', 'Unit & Conversion Master', '⚖',
     'Pieces in a dozen, pieces in a pair — what a billed dozen becomes on the shelf'],
-  ['agents', 'Agents', 'Agent Master', '👤',
-    'Fills itself from the agent named on invoices and LR pages'],
+  ['agents', 'Agents / Agencies', 'Agent Master', '👤',
+    'Add one by hand, or it fills itself from the agent named on invoices and LR pages'],
   ['transports', 'Transporters', 'Transport Master', '🚚',
-    'Fills itself from the transporter named on invoices and LR pages'],
+    'Add one by hand, or it fills itself from the transporter named on invoices and LR pages'],
   ...OPTION_TABS.map(([k, label, blurb, fixed]) =>
     [k, label, fixed ? 'Fixed list' : 'Open list', '▤', blurb]),
 ]
@@ -10717,6 +10957,8 @@ function Masters({ toast }) {
       const rows = key === 'agents' ? agents : transports
       return (
         <MasterPane title={label} sub={`${rows.length} on record`} onBack={back}>
+          <AddParty kind={key} toast={toast} onAdded={() => (key === 'agents'
+            ? api.agents().then(setAgents) : api.transports().then(setTransports))} />
           {rows.length === 0 && <div className="empty" style={{ marginTop: 24 }}>None yet.</div>}
           {rows.map((r) => (
             <div key={r.id} style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 8, padding: '11px 14px', marginBottom: 7, maxWidth: 520 }}>
