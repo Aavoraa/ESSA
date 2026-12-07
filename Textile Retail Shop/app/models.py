@@ -710,6 +710,8 @@ class InvoiceItem(db.Model):
     #: product's selling price changes, so nothing else remembers what the
     #: customer was handed. 0 on a qualifying line — it was paid for in full.
     promo_value = db.Column(db.Float, default=0.0)
+    # The piece tag(s) scanned for this line (TQ… codes), as billed.
+    piece_code = db.Column(db.Text)
 
     @property
     def is_free_item(self):

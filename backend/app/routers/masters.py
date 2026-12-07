@@ -35,8 +35,88 @@ def agents(db: Session = Depends(get_db)):
             for a in db.query(models.Agent).order_by(models.Agent.name).all()]
 
 
+def _new_name(db: Session, model, body: NameIn, what: str) -> str:
+    """A name typed on the Agents / Transporters screen: required, and not one
+    already on file (any case), so the list never holds the same party twice."""
+    from sqlalchemy import func
+    name = " ".join((body.name or "").split())
+    if not name or name.lower() in ("direct", "none", "-"):
+        raise HTTPException(400, f"Type the {what}'s name.")
+    same = db.query(model).filter(func.lower(model.name) == name.lower()).first()
+    if same:
+        raise HTTPException(409, f"'{same.name}' is already on the list.")
+    body.name, body.phone = name, (body.phone or "").strip() or None
+    return name
+
+
+def _party_lookup(db: Session, model, master: str, q: str, field: str):
+    """Agents / transporters on record matching what is typed in the name or the
+    phone box, with the old software's details (contact person, city, bank)."""
+    import re
+    from sqlalchemy import func
+    q = " ".join((q or "").split())
+    if len(q) < 2:
+        return []
+    if field == "phone":
+        digits = re.sub(r"\D", "", q)
+        if len(digits) < 4:
+            return []
+        rows = [r for r in db.query(model).filter(model.phone.isnot(None)).order_by(model.name).all()
+                if digits in re.sub(r"\D", "", r.phone or "")][:8]
+    else:
+        low = q.lower()
+        starts = db.query(model).filter(func.lower(model.name).like(low + "%")).order_by(model.name).limit(8).all()
+        rows = (starts + [r for r in db.query(model).filter(func.lower(model.name).like(f"%{low}%"))
+                          .order_by(model.name).limit(16).all() if r not in starts])[:8]
+    extra = {}
+    if rows:
+        for m in (db.query(models.MasterRecord)
+                  .filter(models.MasterRecord.master == master,
+                          func.lower(models.MasterRecord.name).in_([r.name.lower() for r in rows])).all()):
+            extra.setdefault(m.name.lower(), m.data or {})
+    out = []
+    for r in rows:
+        d = extra.get(r.name.lower(), {})
+        out.append({"id": r.id, "name": r.name,
+                    "phone": r.phone or str(d.get("contact_no") or d.get("phone") or ""),
+                    "contact_person": str(d.get("contact_person") or ""),
+                    "city": str(d.get("city") or ""),
+                    "bank": " · ".join(str(d[k]) for k in ("bank", "account_no", "ifsc") if d.get(k))})
+    return out
+
+
+@router.get("/agents/lookup")
+def agents_lookup(q: str = "", field: str = "name", db: Session = Depends(get_db)):
+    return _party_lookup(db, models.Agent, "agent", q, field)
+
+
+@router.get("/transports/lookup")
+def transports_lookup(q: str = "", field: str = "name", db: Session = Depends(get_db)):
+    return _party_lookup(db, models.Transport, "transport", q, field)
+
+
+def _set_phone(db: Session, model, pid: int, body: NameIn):
+    r = db.get(model, pid)
+    if not r:
+        raise HTTPException(404, "Not found.")
+    r.phone = (body.phone or "").strip() or r.phone
+    db.commit()
+    return {"ok": True, "id": r.id}
+
+
+@router.put("/agents/{pid}")
+def update_agent(pid: int, body: NameIn, db: Session = Depends(get_db)):
+    return _set_phone(db, models.Agent, pid, body)
+
+
+@router.put("/transports/{pid}")
+def update_transport(pid: int, body: NameIn, db: Session = Depends(get_db)):
+    return _set_phone(db, models.Transport, pid, body)
+
+
 @router.post("/agents")
 def add_agent(body: NameIn, db: Session = Depends(get_db)):
+    _new_name(db, models.Agent, body, "agent")
     a = svc.get_or_create_agent(db, body.name)
     if a and body.phone:
         a.phone = body.phone
@@ -52,6 +132,7 @@ def transports(db: Session = Depends(get_db)):
 
 @router.post("/transports")
 def add_transport(body: NameIn, db: Session = Depends(get_db)):
+    _new_name(db, models.Transport, body, "transporter")
     t = svc.get_or_create_transport(db, body.name)
     if t and body.phone:
         t.phone = body.phone

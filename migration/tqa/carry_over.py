@@ -44,6 +44,24 @@ from psycopg.types.json import Json
 HERE = Path(__file__).resolve().parent
 
 
+
+def _writable_output() -> Path:
+    """Where the reports go: the output folder beside the tools, or, when that is
+    not writable (an installed ESSA under Program Files), ProgramData/ESSA/
+    migration-output, so no administrator window is needed."""
+    import os
+    here = Path(__file__).resolve().parent / "output"
+    try:
+        here.mkdir(parents=True, exist_ok=True)
+        probe = here / ".write-test"
+        probe.write_text("ok")
+        probe.unlink()
+        return here
+    except OSError:
+        alt = Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "ESSA" / "migration-output"
+        alt.mkdir(parents=True, exist_ok=True)
+        return alt
+
 def _arg(name: str, default: str | None = None) -> str | None:
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
 
@@ -231,7 +249,7 @@ def report(src: psycopg.Connection, since: str) -> int:
                        "payment_status as status, invoice_date as created_at from shop.invoices "
                        "where invoice_number like 'INV-%%'"),
     ]
-    out = HERE / "output" / "post_golive_transactions.csv"
+    out = _writable_output() / "post_golive_transactions.csv"
     rows = 0
     with out.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)

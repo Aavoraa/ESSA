@@ -24,6 +24,11 @@
     <i class="bi bi-cash-coin"></i> Go to settlement</a>
   {% endif %}
   {% endif %}
+  {# The roll in the printer. Remembered on this PC. #}
+  <span class="btn-group btn-group-sm paper-switch" role="group" aria-label="Paper width" title="Width of the thermal paper roll">
+    <button type="button" class="btn btn-outline-secondary" data-paper="80">80 mm</button>
+    <button type="button" class="btn btn-outline-secondary" data-paper="58">58 mm</button>
+  </span>
   <button class="btn btn-outline-primary btn-sm" id="billDownload" type="button">
     <i class="bi bi-download"></i> Download PDF</button>
   <a href="{{ url_for('pos.counter') }}" class="btn btn-outline-primary btn-sm"><i class="bi bi-plus-lg"></i> New bill</a>
@@ -63,212 +68,162 @@
 </div>
 {% endif %}
 
-{# The bill. The shop's own layout — header, bill-to, the line table, the totals
-   — carrying the columns and figures of its printed receipt: S.NO, EMP (who
-   sold the line), BARC, PRODUCT, MTR / QTY, RATE (with GST), DIS%, AMT, the tax
-   by rate, and Total Pcs / Gross / Discount / Net Total. Figures come from
-   pos._receipt, which makes the AMT column add up to the net total. #}
+{# The bill, shaped for a thermal receipt printer (80 mm roll by default, 58 mm
+   from the Paper switch). Everything is laid out in millimetres, so the bill on
+   screen is the same height as the bill on paper — the script below measures it
+   and sets the printed page to exactly that height, so the printer feeds the
+   bill and stops instead of running out a full A4 page of blank roll.
+   Figures come from pos._receipt, which makes the AMT column add up to the net
+   total; the columns are the shop's: S.NO, EMP, BARC, PRODUCT, MTR / QTY, RATE
+   (with GST), DIS%, AMT, the tax by rate, and Total Pcs / Gross / Discount /
+   Net Total. #}
 {% macro bill(copy, extra_class='') %}
-<div class="invoice-print card {{ 'is-cancelled' if inv.is_cancelled }} {{ extra_class }}" style="position:relative">
+<div class="invoice-print rcpt {{ 'is-cancelled' if inv.is_cancelled }} {{ extra_class }}">
   {% if inv.is_cancelled %}
   <div class="inv-void-mark" aria-hidden="true">CANCELLED</div>
-  <div class="alert alert-danger py-2 mb-3">
-    <strong>CANCELLED</strong> on {{ inv.cancelled_at.strftime('%d %b %Y %I:%M %p') if inv.cancelled_at }}
+  <div class="rcpt-void-note">
+    <b>CANCELLED</b>{% if inv.cancelled_at %} {{ inv.cancelled_at.strftime('%d %b %Y %I:%M %p') }}{% endif %}
     {% if inv.cancelled_by %} by {{ inv.cancelled_by.full_name }}{% endif %}
-    {% if inv.cancel_reason %} — {{ inv.cancel_reason }}{% endif %}.
-    This bill is not a sale and is left out of every total.
+    {% if inv.cancel_reason %} — {{ inv.cancel_reason }}{% endif %}. Not a sale.
   </div>
   {% endif %}
-  <div class="invoice-header d-flex justify-content-between">
-    <div>
-      {# The entity that RAISED this bill, not the till's setting today — a
-         reprint carries the registration it was billed under. #}
-      <h3 class="fw-bold mb-0" style="color: var(--brand-dark);">{{ inv.company.name if inv.company else SHOP_NAME }}</h3>
-      <div>{{ (inv.company.address if inv.company else None) or SHOP_ADDRESS }}</div>
-      <div>Phone: {{ (inv.company.phone if inv.company else None) or SHOP_PHONE }}</div>
-      <div>GSTIN: <strong>{{ (inv.company.gstin if inv.company else None) or SHOP_GSTIN }}</strong></div>
-      {% if inv.location or inv.counter or inv.floor %}
-      <div class="small text-muted">
-        {{ inv.location.name if inv.location else '' }}{% if inv.floor %} · {{ inv.floor.name }}{% endif %}{% if inv.counter %} · {{ inv.counter.name }}{% endif %}
-      </div>
-      {% endif %}
-    </div>
-    <div class="text-end">
-      <h5 class="mb-0">TAX INVOICE <span class="supply-type">· {{ inv.supply_type }}</span></h5>
-      <div class="bill-copy-label">{{ copy }}</div>
-      <div><strong>{{ inv.invoice_number }}</strong></div>
-      {# The bill number as a symbol, so the delivery desk reads it off the
-         paper. The bare number only; Code 128 when the QR library is missing. #}
-      {% set bill_qr = inv.invoice_number | qr(scale=3) %}
-      <div class="d-inline-block mt-1 bill-qr" style="width:96px">
-        {% if bill_qr %}{{ bill_qr }}
-        {% else %}{{ inv.invoice_number | barcode(module=1, height=34, with_text=False) }}{% endif %}
-      </div>
-      <div>{{ inv.invoice_date.strftime('%d %b %Y %I:%M %p') }}</div>
+
+  {# The entity that RAISED this bill, not the till's setting today — a reprint
+     carries the registration it was billed under. #}
+  <div class="rcpt-head">
+    {# The store's own name heads the bill (the part before the town, e.g.
+       "TAQUA SILKS" from "TAQUA SILKS, TIRUPUR"); the registered business that
+       raised it — which a GST tax invoice must name — follows in small. #}
+    {% set legal = inv.company.name if inv.company else SHOP_NAME %}
+    {% set brand = (inv.location.name.split(',')[0] | trim) if inv.location and inv.location.name else legal %}
+    <div class="rcpt-shop">{{ brand }}</div>
+    {% if brand | lower != (legal or '') | lower %}<div class="rcpt-legal">{{ legal }}</div>{% endif %}
+    <div>{{ (inv.company.address if inv.company else None) or SHOP_ADDRESS }}</div>
+    <div>Ph: {{ (inv.company.phone if inv.company else None) or SHOP_PHONE }}</div>
+    <div>GSTIN: <b>{{ (inv.company.gstin if inv.company else None) or SHOP_GSTIN }}</b></div>
+    {% if inv.location or inv.counter or inv.floor %}
+    <div class="rcpt-muted">{{ inv.location.name if inv.location else '' }}{% if inv.floor %} · {{ inv.floor.name }}{% endif %}{% if inv.counter %} · {{ inv.counter.name }}{% endif %}</div>
+    {% endif %}
+  </div>
+
+  <div class="rcpt-title">TAX INVOICE <span class="bill-copy-label">{{ copy }}</span></div>
+
+  <div class="rcpt-meta">
+    <div class="rcpt-meta-tx">
+      <div class="rcpt-billno">{{ inv.invoice_number }}</div>
+      <div>{{ inv.invoice_date.strftime('%d %b %Y  %I:%M %p') }}</div>
+      {# A name, never an email: an account signed in from ESSA may carry its
+         email as its name, so only the part before the @ is printed. #}
       {% if not inv.staff or inv.staff_id != inv.cashier_id %}
-      <div>Cashier: {{ inv.cashier.full_name }}</div>
-      {% endif %}
+      {% set cn = inv.cashier.full_name or inv.cashier.username or '' %}
+      <div>Cashier: {{ (cn.split('@')[0] | replace('.', ' ') | replace('_', ' ') | title) if '@' in cn else cn }}</div>{% endif %}
+    </div>
+    {# The bill number as a symbol, so the delivery desk reads it off the paper. #}
+    {% set bill_qr = inv.invoice_number | qr(scale=3) %}
+    <div class="bill-qr rcpt-qr">
+      {% if bill_qr %}{{ bill_qr }}{% else %}{{ inv.invoice_number | barcode(module=1, height=30, with_text=False) }}{% endif %}
     </div>
   </div>
 
-  <div class="row mb-3">
-    <div class="col-6">
-      <strong>Bill To:</strong><br>
-      {% if inv.customer %}
-        {{ inv.customer.name }}<br>
-        {% if inv.customer.phone %}Ph: {{ inv.customer.phone }}<br>{% endif %}
-        {% if inv.customer.address %}{{ inv.customer.address }}<br>{% endif %}
-        {# the GSTIN as billed, not as the customer record says today #}
-        {% if inv.billed_gstin %}GSTIN: <strong>{{ inv.billed_gstin }}</strong><br>
-        State code: {{ inv.billed_gstin[:2] }}{% endif %}
-      {% else %}
-        Walk-in customer
-      {% endif %}
-    </div>
-    <div class="col-6 text-end">
-      <strong>Payment:</strong> {{ (inv.payment_method or '')|replace('_', ' ')|upper }}<br>
-      {# A split bill prints its split. #}
-      {% if inv.payments %}
-        {% for p in inv.payments %}
-          <span class="small">{{ p.method|replace('_', ' ')|upper }} {{ p.amount|inr }}{% if p.reference %}
-            · {{ p.reference }}{% endif %}</span><br>
-        {% endfor %}
-        {% if inv.change_given %}
-          <span class="small">Change {{ inv.change_given|inr }}</span><br>
-        {% endif %}
-      {% endif %}
-      <strong>Status:</strong> <span class="badge {{ 'bg-danger' if inv.is_cancelled else 'bg-success' }}">{{ inv.payment_status }}</span><br>
-      <strong>Goods:</strong>
-      {% if inv.is_cancelled %}
-        <span class="badge bg-secondary">back in stock</span>
-      {% elif inv.delivery_status == 'delivered' %}
-        <span class="badge bg-success">collected</span>
-      {% elif inv.delivery_status == 'part' %}
-        <span class="badge bg-warning text-dark">{{ inv.pending_qty }} still to collect</span>
-      {% else %}
-        <span class="badge bg-secondary">not collected</span>
-      {% endif %}
-    </div>
+  <div class="rcpt-rule"></div>
+  <div class="rcpt-to">
+    <b>Bill To:</b>
+    {% if inv.customer %}
+      {{ inv.customer.name }}{% if inv.customer.phone %} · {{ inv.customer.phone }}{% endif %}
+      {% if inv.customer.address %}<div>{{ inv.customer.address }}</div>{% endif %}
+      {# the GSTIN as billed, not as the customer record says today #}
+      {% if inv.billed_gstin %}<div>GSTIN: <b>{{ inv.billed_gstin }}</b> · State {{ inv.billed_gstin[:2] }}</div>{% endif %}
+    {% else %}Walk-in customer{% endif %}
   </div>
 
-  <div class="table-responsive">
-    <table class="table table-sm bill-lines-table">
-      <thead>
-        <tr><th>S.No</th><th>Emp</th><th>Barcode</th><th>Product</th>
-          <th class="text-end">Mtr</th><th class="text-end">Qty</th><th class="text-end">Rate</th>
-          <th class="text-end">Dis%</th><th class="text-end">Amount</th></tr>
-      </thead>
-      <tbody>
-        {# A free garment is a line like any other, and says which scheme put it there. #}
-        {% for r in rcpt.rows %}
-        {% set it = inv.items[loop.index0] %}
-        <tr>
-          <td>{{ r.sno }}</td>
-          <td>{{ r.emp }}</td>
-          <td class="text-nowrap">{{ r.barc }}</td>
-          <td>{{ r.product }}
-            {% if it.promo_role == 'reward' %}
-            <span class="badge bg-success">{{ 'FREE' if it.is_free_item else 'OFFER' }}</span>
-            {% if it.promo_application %}<br><small class="text-success">Promotion: {{ it.promo_application.scheme_name }}
-              ({{ it.promo_application.scheme_code }})</small>{% endif %}
-            {% endif %}
-            {% if it.scheme %}<br><small class="text-success">Scheme: {{ it.scheme.name }} ({{ it.scheme.code }})</small>{% endif %}
-          </td>
-          <td class="text-end">{{ '%g' % r.mtr if r.mtr is not none else '' }}</td>
-          <td class="text-end">{{ '%g' % r.qty if r.qty is not none else '' }}</td>
-          <td class="text-end">{% if r.free %}—{% else %}{{ r.rate|inr }}{% endif %}</td>
-          <td class="text-end">{{ r.dis if r.dis else '' }}</td>
-          <td class="text-end">{% if r.free %}<strong>FREE</strong>{% else %}{{ r.amt|inr }}{% endif %}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-      <tfoot>
-        <tr class="fw-bold">
-          <td colspan="4">TOTAL</td>
-          <td class="text-end">{{ '%g' % rcpt.mtr if rcpt.mtr else '' }}</td>
-          <td class="text-end">{{ '%g' % rcpt.pcs if rcpt.pcs else '' }}</td>
-          <td colspan="3" class="text-end">{{ rcpt.net|inr }}</td>
-        </tr>
-      </tfoot>
-    </table>
+  {# The lines: the product on its own line, then barcode / salesperson / metres
+     on the left and qty, rate and amount in columns on the right. #}
+  <div class="rcpt-rule"></div>
+  <div class="rcpt-cols rcpt-colhead"><span>Item</span><span>Qty</span><span>Rate</span><span>Amount</span></div>
+  <div class="rcpt-rule thin"></div>
+  {% for r in rcpt.rows %}
+  {% set it = inv.items[loop.index0] %}
+  <div class="rcpt-line">
+    <div class="rcpt-prod">{{ r.sno }}. {{ r.product }}
+      {% if it.promo_role == 'reward' %}<span class="rcpt-tag">{{ 'FREE' if it.is_free_item else 'OFFER' }}</span>{% endif %}</div>
+    <div class="rcpt-cols">
+      <span class="rcpt-sub">{{ r.barc }}{% if r.emp %} · E{{ r.emp }}{% endif %}{% if r.mtr is not none %} · {{ '%g' % r.mtr }}m{% endif %}{% if r.dis %} · -{{ r.dis }}%{% endif %}</span>
+      <span>{{ '%g' % r.qty if r.qty is not none else '' }}</span>
+      <span>{% if r.free %}—{% else %}{{ r.rate|inr }}{% endif %}</span>
+      <span>{% if r.free %}<b>FREE</b>{% else %}{{ r.amt|inr }}{% endif %}</span>
+    </div>
+    {% if it.promo_role == 'reward' and it.promo_application %}<div class="rcpt-note">Promotion: {{ it.promo_application.scheme_name }} ({{ it.promo_application.scheme_code }})</div>{% endif %}
+    {% if it.scheme %}<div class="rcpt-note">Scheme: {{ it.scheme.name }} ({{ it.scheme.code }})</div>{% endif %}
+  </div>
+  {% endfor %}
+  <div class="rcpt-rule"></div>
+
+  <div class="rcpt-sum">
+    <div><span>Total Pcs</span><span>{{ '%g' % rcpt.pcs }}</span></div>
+    {% if rcpt.mtr %}<div><span>Total Mtr</span><span>{{ '%g' % rcpt.mtr }}</span></div>{% endif %}
+    <div><span>Gross</span><span>{{ rcpt.gross|inr }}</span></div>
+    <div><span>Discount</span><span>- {{ rcpt.discount|inr }}</span></div>
+    {% set coupon_off = inv.coupon_discount or 0 %}
+    {% if coupon_off %}<div class="rcpt-note">incl. coupon{% for r in inv.coupon_redemptions %} {{ r.coupon.code }}{% endfor %} {{ coupon_off|inr }}</div>{% endif %}
+    {% if inv.loyalty_redeemed %}<div class="rcpt-note">incl. {{ '%g' % inv.loyalty_redeemed }} loyalty pts</div>{% endif %}
+    {% if inv.scheme_discount %}<div class="rcpt-note">incl. {{ inv.scheme_discount|inr }} scheme discount</div>{% endif %}
+    {% if inv.discount_by %}<div class="rcpt-note">approved by {{ inv.discount_by.full_name }} ({{ inv.discount_by.staff_code }})</div>{% endif %}
+  </div>
+  <div class="rcpt-net"><span>NET TOTAL</span><span>{{ rcpt.net|inr }}</span></div>
+
+  {# Tax by rate, as the bill was raised. #}
+  <table class="rcpt-tax">
+    <thead><tr><th>GST</th><th>Taxable</th>
+      {% if inv.is_interstate %}<th>IGST</th>{% else %}<th>CGST</th><th>SGST</th>{% endif %}</tr></thead>
+    <tbody>
+      {% for t in rcpt.taxes %}
+      <tr><td>{{ '%g' % t.rate }}%</td><td>{{ t.taxable|inr }}</td>
+        {% if inv.is_interstate %}<td>{{ t.tax|inr }}</td>{% else %}<td>{{ t.half|inr }}</td><td>{{ t.half|inr }}</td>{% endif %}</tr>
+      {% endfor %}
+      <tr class="tot"><td>Total</td><td>{{ inv.subtotal|inr }}</td>
+        {% if inv.is_interstate %}<td>{{ inv.igst|inr }}</td>{% else %}<td>{{ inv.cgst|inr }}</td><td>{{ inv.sgst|inr }}</td>{% endif %}</tr>
+    </tbody>
+  </table>
+
+  <div class="rcpt-rule"></div>
+  <div class="rcpt-sum">
+    <div><span>Payment</span><span>{{ (inv.payment_method or '')|replace('_', ' ')|upper }}</span></div>
+    {% for p in inv.payments %}
+    <div class="rcpt-note"><span>{{ p.method|replace('_', ' ')|upper }}{% if p.reference %} · {{ p.reference }}{% endif %}</span><span>{{ p.amount|inr }}</span></div>
+    {% endfor %}
+    {% if inv.change_given %}<div><span>Change</span><span>{{ inv.change_given|inr }}</span></div>{% endif %}
+    <div><span>Status</span><span><b>{{ (inv.payment_status or '')|upper }}</b></span></div>
+    <div><span>Goods</span><span>
+      {% if inv.is_cancelled %}back in stock{% elif inv.delivery_status == 'delivered' %}collected{% elif inv.delivery_status == 'part' %}{{ inv.pending_qty }} still to collect{% else %}not collected{% endif %}</span></div>
   </div>
 
-  <div class="row justify-content-between g-3">
-    {# Tax by rate, as the bill was raised. #}
-    <div class="col-md-7">
-      <table class="table table-sm small mb-0">
-        <thead><tr><th>GST</th><th class="text-end">Sales amount</th>
-          {% if inv.is_interstate %}<th class="text-end">IGST</th>
-          {% else %}<th class="text-end">CGST</th><th class="text-end">SGST</th>{% endif %}</tr></thead>
-        <tbody>
-          {% for t in rcpt.taxes %}
-          <tr><td>{{ '%g' % t.rate }} %</td><td class="text-end">{{ t.taxable|inr }}</td>
-            {% if inv.is_interstate %}<td class="text-end">{{ t.tax|inr }}</td>
-            {% else %}<td class="text-end">{{ t.half|inr }}</td><td class="text-end">{{ t.half|inr }}</td>{% endif %}</tr>
-          {% endfor %}
-          <tr class="fw-bold"><td>Total</td><td class="text-end">{{ inv.subtotal|inr }}</td>
-            {% if inv.is_interstate %}<td class="text-end">{{ inv.igst|inr }}</td>
-            {% else %}<td class="text-end">{{ inv.cgst|inr }}</td><td class="text-end">{{ inv.sgst|inr }}</td>{% endif %}</tr>
-        </tbody>
-      </table>
-    </div>
-    <div class="col-md-5">
-      <table class="table table-sm">
-        <tr><td>Total Pcs</td><td class="text-end">{{ '%g' % rcpt.pcs }}</td></tr>
-        {% if rcpt.mtr %}<tr><td>Total Mtr</td><td class="text-end">{{ '%g' % rcpt.mtr }}</td></tr>{% endif %}
-        <tr><td>Gross</td><td class="text-end">{{ rcpt.gross|inr }}</td></tr>
-        <tr><td>Discount
-          {# What the discount is made of, when it is more than the typed figure. #}
-          {% set coupon_off = inv.coupon_discount or 0 %}
-          {% if coupon_off %}<br><small class="text-muted">incl. coupon{% for r in inv.coupon_redemptions %} <code>{{ r.coupon.code }}</code>{% endfor %} {{ coupon_off|inr }}</small>{% endif %}
-          {% if inv.loyalty_redeemed %}<br><small class="text-muted">incl. {{ '%g' % inv.loyalty_redeemed }} loyalty pts</small>{% endif %}
-          {% if inv.scheme_discount %}<br><small class="text-muted">incl. {{ inv.scheme_discount|inr }} scheme discount at settlement</small>{% endif %}
-          {% if inv.discount_by %}<br><small class="text-muted">approved by {{ inv.discount_by.full_name }} ({{ inv.discount_by.staff_code }})</small>{% endif %}
-          </td><td class="text-end">- {{ rcpt.discount|inr }}</td></tr>
-        <tr class="invoice-total-row"><td>NET TOTAL</td><td class="text-end">{{ rcpt.net|inr }}</td></tr>
-        {# What the promotions were worth — below the total, not inside it:
-           nothing was charged for them. #}
-        {% if inv.promotions %}
-        <tr><td colspan="2" class="text-success small">
-          {% for a in inv.promotions %}
-          {{ a.scheme_name }}{% if a.times_applied > 1 %} × {{ a.times_applied }}{% endif %}
-          — {{ a.reward_qty }} item(s) worth {{ a.benefit_value|inr }}, free.<br>
-          {% endfor %}
-        </td></tr>
-        {% endif %}
-        {% if inv.loyalty_earned and not inv.is_cancelled %}<tr><td colspan="2" class="text-success small">You earned {{ inv.loyalty_earned }} loyalty points.</td></tr>{% endif %}
-      </table>
-    </div>
+  {# What the promotions were worth — below the total, not inside it. #}
+  {% if inv.promotions %}
+  <div class="rcpt-note rcpt-center">
+    {% for a in inv.promotions %}{{ a.scheme_name }}{% if a.times_applied > 1 %} × {{ a.times_applied }}{% endif %} — {{ a.reward_qty }} item(s) worth {{ a.benefit_value|inr }}, free.<br>{% endfor %}
   </div>
+  {% endif %}
+  {% if inv.loyalty_earned and not inv.is_cancelled %}<div class="rcpt-note rcpt-center">You earned {{ inv.loyalty_earned }} loyalty points.</div>{% endif %}
 
   {# The coupon this bill earned, for the next visit. #}
   {% if coupons_issued and not inv.is_cancelled %}
   {% for cp in coupons_issued if cp.active %}
-  <div class="border border-2 rounded p-2 mb-2 d-flex justify-content-between align-items-center" style="border-style:dashed!important">
-    <div>
-      <div class="small text-muted">Your coupon for next time</div>
-      <div class="fw-bold">{{ cp.campaign.describe }}</div>
-      <div class="small">Valid {{ cp.valid_from|dmy }} to {{ cp.valid_to|dmy }}</div>
-    </div>
-    <div class="text-end"><code class="fs-5">{{ cp.code }}</code></div>
+  <div class="rcpt-coupon">
+    <div class="rcpt-muted">Your coupon for next time</div>
+    <div><b>{{ cp.campaign.describe }}</b></div>
+    <div class="rcpt-code">{{ cp.code }}</div>
+    <div class="rcpt-muted">Valid {{ cp.valid_from|dmy }} to {{ cp.valid_to|dmy }}</div>
   </div>
   {% endfor %}
   {% endif %}
 
-  <div class="text-center fs-4 fw-bold mt-2" style="color: var(--brand-dark);">BILL NO : {{ inv.invoice_number }}</div>
-
-  <div class="d-flex justify-content-between align-items-end mt-3 gap-3">
-    <p class="text-muted small mb-0">Thank you for shopping with us! Goods once sold cannot be returned after 7 days.</p>
-    {% if feedback_link %}
-    {% set fb_qr = feedback_link | qr(scale=2) %}
-    {% if fb_qr %}
-    <div class="text-center small text-muted" style="width:92px;flex:none">
-      {{ fb_qr }}
-      <div>Rate your visit</div>
-    </div>
-    {% endif %}
-    {% endif %}
-  </div>
+  <div class="rcpt-rule"></div>
+  <div class="rcpt-billfoot">BILL NO : {{ inv.invoice_number }}</div>
+  <div class="rcpt-center rcpt-thanks">Thank you for shopping with us!<br>Goods once sold cannot be returned after 7 days.</div>
+  {% if feedback_link %}
+  {% set fb_qr = feedback_link | qr(scale=2) %}
+  {% if fb_qr %}<div class="rcpt-fb">{{ fb_qr }}<div>Rate your visit</div></div>{% endif %}
+  {% endif %}
 </div>
 {% endmacro %}
 
@@ -304,12 +259,73 @@
 {% endif %}
 
 <style>
-  .inv-void-mark { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
-    font-size:clamp(48px, 12vw, 120px); font-weight:800; letter-spacing:.08em; color:rgba(190,30,45,.12);
-    transform:rotate(-24deg); pointer-events:none; user-select:none; z-index:1; }
-  @media print { .inv-void-mark { color:rgba(190,30,45,.18); -webkit-print-color-adjust:exact; print-color-adjust:exact; } }
+  /* ---- the receipt: black on white, laid out in millimetres ----------------
+     --paper is the roll width (80 mm, or 58 mm from the Paper switch); the
+     printable width leaves the printer's own 4 mm margins each side. */
+  :root { --paper: 80mm; }
+  .rcpt { width: calc(var(--paper) - 14mm); margin: 0 auto 14px; padding: 4mm 3mm 5mm; background: #fff; color: #000;
+    font: 11.5px/1.35 "Inter", "Segoe UI", Arial, sans-serif; position: relative; box-sizing: content-box;
+    border: none !important; border-radius: 0 !important; box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 10px 30px -16px rgba(0,0,0,.35) !important; }
+  .rcpt b { font-weight: 700; }
+  .rcpt-head { text-align: center; }
+  .rcpt-shop { font-size: 15px; font-weight: 800; letter-spacing: .01em; line-height: 1.2; margin-bottom: 1mm; }
+  .rcpt-muted { color: #444; font-size: 10px; }
+  .rcpt-legal { font-size: 10px; font-weight: 600; margin: -.5mm 0 1mm; }
+  .rcpt-shop { text-transform: uppercase; font-size: 17px !important; letter-spacing: .04em; }
+  .rcpt-title { margin: 2.5mm 0 2mm; padding: 1.2mm 0; text-align: center; font-weight: 800; font-size: 12.5px; letter-spacing: .08em;
+    border-top: 1px solid #000; border-bottom: 1px solid #000; }
+  .rcpt .bill-copy-label { display: inline-block; margin: 0 0 0 4px; padding: 0 4px; border: 1px solid #000; border-radius: 3px;
+    font-size: 9px; letter-spacing: .06em; vertical-align: 1px; }
+  .rcpt-meta { display: flex; align-items: center; justify-content: space-between; gap: 2mm; }
+  .rcpt-billno { font-size: 13px; font-weight: 800; }
+  .rcpt-qr { width: 19mm; flex: none; }
+  .rcpt-rule { border-top: 1px dashed #000; margin: 1.8mm 0; }
+  .rcpt-rule.thin { margin: .8mm 0; border-top-style: dotted; }
+  .rcpt-cols { display: grid; grid-template-columns: minmax(0, 1fr) 7mm 15mm 16mm; gap: 1mm; align-items: baseline; }
+  .rcpt-cols > span:not(:first-child) { text-align: right; white-space: nowrap; }
+  .rcpt-colhead { font-weight: 700; font-size: 10.5px; }
+  .rcpt-line { padding: .6mm 0; }
+  .rcpt-prod { font-weight: 600; overflow-wrap: anywhere; }
+  .rcpt-sub { font-size: 9.5px; color: #333; overflow-wrap: anywhere; }
+  .rcpt-tag { display: inline-block; margin-left: 3px; padding: 0 3px; border: 1px solid #000; border-radius: 2px; font-size: 8.5px; font-weight: 700; }
+  .rcpt-note { font-size: 9.5px; color: #333; }
+  .rcpt-sum > div { display: flex; justify-content: space-between; gap: 2mm; }
+  .rcpt-net { display: flex; justify-content: space-between; margin: 1.5mm 0 2mm; padding: 1.5mm 2mm; border: 1.5px solid #000;
+    font-size: 15px; font-weight: 800; }
+  .rcpt-tax { width: 100%; border-collapse: collapse; font-size: 9.5px; margin-bottom: 1mm; }
+  .rcpt-tax th, .rcpt-tax td { padding: .4mm .5mm; text-align: right; }
+  .rcpt-tax th:first-child, .rcpt-tax td:first-child { text-align: left; }
+  .rcpt-tax thead th { border-bottom: 1px solid #000; font-weight: 700; }
+  .rcpt-tax tr.tot td { border-top: 1px solid #000; font-weight: 700; }
+  .rcpt-center { text-align: center; }
+  .rcpt-coupon { margin: 2mm 0; padding: 1.5mm 2mm; border: 1px dashed #000; text-align: center; }
+  .rcpt-code { font: 700 14px/1.3 ui-monospace, Consolas, monospace; letter-spacing: .06em; }
+  .rcpt-billfoot { text-align: center; font-size: 14px; font-weight: 800; letter-spacing: .02em; margin: 1mm 0; }
+  .rcpt-thanks { font-size: 10px; margin-top: 1mm; }
+  .rcpt-fb { width: 22mm; margin: 2mm auto 0; text-align: center; font-size: 9px; }
+  .rcpt-fb svg { display: block; width: 100%; height: auto; }
+  .rcpt-void-note { border: 1px solid #000; padding: 1mm 1.5mm; margin-bottom: 2mm; font-size: 10px; text-align: center; }
+  .rcpt .inv-void-mark { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    font-size: 30px; font-weight: 800; letter-spacing: .08em; color: rgba(0,0,0,.14); transform: rotate(-30deg); pointer-events: none; z-index: 1; }
+  /* 58 mm roll: a touch smaller so the columns still fit */
+  html.paper-58 .rcpt { font-size: 10.5px; }
+  html.paper-58 .rcpt-cols { grid-template-columns: minmax(0, 1fr) 6mm 12mm 13mm; }
+  html.paper-58 .rcpt-shop { font-size: 13.5px; }
+  html.paper-58 .rcpt-net { font-size: 13.5px; }
+  .paper-switch .btn.on { background: var(--brand, #0B3D2E); color: #fff; border-color: var(--brand, #0B3D2E); }
 
+  @media print {
+    html, body { height: auto !important; min-height: 0 !important; background: #fff !important; margin: 0 !important; padding: 0 !important; }
+    .no-print, nav, .brand-nav, .alert, details { display: none !important; }
+    main, .container-fluid, .page-wrap, #billCustomerCopy { margin: 0 !important; padding: 0 !important; max-width: none !important;
+      height: auto !important; min-height: 0 !important; overflow: visible !important; }
+    .rcpt { margin: 0 auto !important; box-shadow: none !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    /* each copy on its own receipt: the printer cuts between them */
+    .bill-copy-2 { display: block; break-before: page; page-break-before: always; }
+    .rcpt { break-inside: auto; }
+  }
 </style>
+<style id="rcptPage">@page { size: 80mm 200mm; margin: 0; }</style>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -329,6 +345,30 @@ function loadPdfLib(){
     document.head.appendChild(s);
   });
 }
+// ---- thermal roll: width from the Paper switch, height measured -------------
+// The printed page is set to the bill's own height, so the printer feeds the
+// bill and stops. Without this the browser prints on an A4-sized page and the
+// roll runs out ~30 cm of blank after every bill.
+const PX_PER_MM = 96 / 25.4;
+function paperMm(){ try { return localStorage.getItem('essa_paper_mm') === '58' ? 58 : 80; } catch { return 80; } }
+function sizePage(){
+  const w = paperMm();
+  document.documentElement.style.setProperty('--paper', w + 'mm');
+  document.documentElement.classList.toggle('paper-58', w === 58);
+  document.querySelectorAll('.paper-switch [data-paper]').forEach((b) => b.classList.toggle('on', +b.dataset.paper === w));
+  const first = document.querySelector('.rcpt');
+  const h = first ? Math.ceil(first.getBoundingClientRect().height / PX_PER_MM) + 2 : 200;
+  document.getElementById('rcptPage').textContent = `@page { size: ${w}mm ${h}mm; margin: 0; }`;
+  return h;
+}
+document.querySelectorAll('.paper-switch [data-paper]').forEach((b) => b.addEventListener('click', () => {
+  try { localStorage.setItem('essa_paper_mm', b.dataset.paper); } catch { /* private mode */ }
+  sizePage();
+}));
+window.addEventListener('beforeprint', sizePage);
+sizePage();
+window.addEventListener('load', sizePage);
+
 async function downloadBill(){
   const el = document.querySelector('#billCustomerCopy .invoice-print');
   if (!el || !(await loadPdfLib())){
@@ -338,9 +378,9 @@ async function downloadBill(){
     return;
   }
   await html2pdf().set({
-    margin: 8, filename: {{ (inv.invoice_number ~ '.pdf') | tojson }},
+    margin: 0, filename: {{ (inv.invoice_number ~ '.pdf') | tojson }},
     image: {type: 'jpeg', quality: 0.95}, html2canvas: {scale: 2, backgroundColor: '#ffffff'},
-    jsPDF: {unit: 'mm', format: 'a4', orientation: 'portrait'},
+    jsPDF: {unit: 'mm', format: [paperMm(), sizePage()], orientation: 'portrait'},
   }).from(el).save();
 }
 document.getElementById('billDownload').onclick = downloadBill;

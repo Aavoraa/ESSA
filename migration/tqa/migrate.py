@@ -28,7 +28,8 @@ BACKEND = HERE.parent.parent / "backend"
 
 
 def _steps():
-    return sorted(p for p in (HERE / "sql").iterdir() if p.suffix in (".sql", ".py"))
+    # .pyc too: the installed (packaged) ESSA ships its steps compiled, without source.
+    return sorted(p for p in (HERE / "sql").iterdir() if p.suffix in (".sql", ".py", ".pyc"))
 
 
 def _backend_python() -> str:

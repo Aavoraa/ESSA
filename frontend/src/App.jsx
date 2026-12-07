@@ -1,7 +1,9 @@
+import { Icon, FilterSelect as UiSelect } from './design/ui.jsx'
 import React, { useEffect, useLayoutEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { api, session, warehouse, setUnauthorizedHandler, swr, readCache } from './api.js'
 import { parseDictation, coerceSpoken, dictationTargets } from './voicefill.js'
 import { KeyboardLayer } from './keyboard.jsx'
+import DatabaseConnection from './DatabaseConnection.jsx'
 
 // ---------- helpers ----------
 const num = (v) => (v === '' || v == null ? null : isNaN(+v) ? v : +v)
@@ -401,15 +403,14 @@ const uniqOf = (rows, key) => [...new Set((rows || []).map((r) => r?.[key])
 
 // A Filters dropdown: "Any" plus the given options ([value, label] or a value).
 function FilterSelect({ label, value, onChange, options, anyLabel = 'Any', style }) {
+  const opts = options.map((o) => {
+    const [v, l] = Array.isArray(o) ? o : [o, o]
+    return { value: v, label: l }
+  })
   return (
     <div className="field" style={style}><label>{label}</label>
-      <select value={value ?? ''} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{anyLabel}</option>
-        {options.map((o) => {
-          const [v, l] = Array.isArray(o) ? o : [o, o]
-          return <option key={v} value={v}>{l}</option>
-        })}
-      </select>
+      <UiSelect block value={value ?? ''} onChange={(v) => onChange(String(v))}
+        options={[{ value: '', label: anyLabel }, ...opts]} />
     </div>
   )
 }
@@ -2145,7 +2146,7 @@ function InvoiceRegister({ onOpenGrn, active = true }) {
   return (
     <div style={{ flex: 1, minWidth: 0, overflow: 'auto', padding: '0 var(--gutter) var(--gutter)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '14px 0 8px' }}>
-        <h3 style={{ margin: 0, textTransform: 'uppercase', letterSpacing: '.5px', fontSize: 13 }}>
+        <h3 className="listtitle">
           Saved invoices · {(c.all ?? pg.total).toLocaleString('en-IN')}</h3>
         {busy && <span className="small">loading…</span>}
         <div style={{ flex: 1 }} />
@@ -2284,7 +2285,7 @@ function InvoiceTable({ active = true, reloadKey, onOpen, onDeleteDoc, onClearAl
   return (
     <div style={{ flex: 1, minWidth: 0, overflow: 'auto', padding: '0 var(--gutter) var(--gutter)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '14px 0 8px' }}>
-        <h3 style={{ margin: 0, textTransform: 'uppercase', letterSpacing: '.5px', fontSize: 13 }}>
+        <h3 className="listtitle">
           Invoices · {(c.all ?? pg.total).toLocaleString('en-IN')}</h3>
         {busy && <span className="small">loading…</span>}
         <div style={{ flex: 1 }} />
@@ -3320,12 +3321,23 @@ function Suppliers({ toast }) {
       && yesNo(f.docs, s.document_count > 0)
       && (!f.tax_mode || s.tax_mode === f.tax_mode))
   const supPage = usePaged(supShown, 50)
+  const [adding, setAdding] = useState(false)
+  const added = (s, updated) => {
+    setAdding(false)
+    api.listSuppliers().then(setList)
+    setSel(s.id)
+    if (updated) api.getSupplier(s.id).then(setDetail)
+    toast(updated ? `Supplier '${s.name}' updated` : `Supplier '${s.name}' added`, 'ok')
+  }
   return (
     <div className="body">
+      {adding && <NewSupplier toast={toast} onClose={() => setAdding(false)} onSaved={added} />}
       <Sidebar id="suppliers" label="Suppliers">
         <div className="head"><h3>Suppliers · {flt.active || q
           ? `${supShown.length.toLocaleString('en-IN')} of ${list.length.toLocaleString('en-IN')}`
-          : list.length.toLocaleString('en-IN')}</h3></div>
+          : list.length.toLocaleString('en-IN')}</h3>
+          <button className="btn primary" style={{ padding: '4px 10px' }}
+            onClick={() => setAdding(true)}>+ New</button></div>
         <SideTools q={q} setQ={setQ} placeholder="Search name, GSTIN, state…" flt={flt} />
         <FilterPanel open={flt.open} active={flt.active} onClear={flt.clear}>
           <FilterSelect label="State" value={f.state} onChange={(v) => flt.set('state', v)}
@@ -3358,6 +3370,235 @@ function Suppliers({ toast }) {
         <SupplierDetail d={detail} />
       ) : <div className="empty">Select a supplier to see its details.</div>}
     </div>
+  )
+}
+
+// GST state codes: the first two digits of a GSTIN name the state
+const GST_STATES = {
+  '01': 'Jammu & Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh',
+  '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh',
+  '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland', '14': 'Manipur',
+  '15': 'Mizoram', '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal',
+  '20': 'Jharkhand', '21': 'Odisha', '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat',
+  '26': 'Dadra & Nagar Haveli and Daman & Diu', '27': 'Maharashtra', '29': 'Karnataka', '30': 'Goa',
+  '31': 'Lakshadweep', '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry',
+  '35': 'Andaman & Nicobar Islands', '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh',
+}
+
+// An input that looks the typed value up in the old records as you type, lists
+// what matches under the box, and hands the picked record back so the form can
+// fill every OTHER field from it. A record whose `field` equals exactly what was
+// typed (a full GSTIN, the exact name) is picked by itself — no click needed.
+//   search(q) -> Promise<[record]>     render(record) -> [title, detail]
+const normLook = (s) => String(s ?? '').toLowerCase().replace(/[\s\-+]/g, '')
+function LookupField({ label, value, onChange, search, onPick, render, exactKey, note, wide, autoFocus, placeholder }) {
+  const [hits, setHits] = useState([])
+  const [open, setOpen] = useState(false)
+  const [at, setAt] = useState(0)
+  const typed = useRef(false)          // only look up what the person typed, not a fill
+  const lastPicked = useRef(null)
+  useEffect(() => {
+    if (!typed.current) return
+    const q = String(value || '').trim()
+    if (q.length < 2) { setHits([]); setOpen(false); return }
+    let live = true
+    const t = setTimeout(() => {
+      search(q).then((rows) => {
+        if (!live) return
+        rows = rows || []
+        setHits(rows); setAt(0); setOpen(rows.length > 0)
+        const exact = exactKey && rows.filter((r) => normLook(r[exactKey]) === normLook(q))
+        if (exact && exact.length === 1 && lastPicked.current !== exact[0].id) {
+          lastPicked.current = exact[0].id
+          typed.current = false
+          setOpen(false)
+          onPick(exact[0])
+        }
+      }).catch(() => {})
+    }, 250)
+    return () => { live = false; clearTimeout(t) }
+  }, [value])     // eslint-disable-line react-hooks/exhaustive-deps
+  const pick = (r) => {
+    lastPicked.current = r.id
+    typed.current = false
+    setOpen(false)
+    onPick(r)
+  }
+  const keys = (e) => {
+    if (!open || !hits.length) return
+    if (e.key === 'ArrowDown') { e.preventDefault(); setAt((i) => Math.min(i + 1, hits.length - 1)) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setAt((i) => Math.max(i - 1, 0)) }
+    else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); pick(hits[at]) }
+    else if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) }
+  }
+  return (
+    <div className="field lookfield" style={{ position: 'relative', ...(wide ? { gridColumn: '1 / -1' } : null) }}>
+      <label>{label}</label>
+      <input value={value ?? ''} autoFocus={autoFocus} placeholder={placeholder} autoComplete="off"
+        onChange={(e) => { typed.current = true; onChange(e.target.value) }}
+        onKeyDown={keys} onFocus={() => hits.length && typed.current && setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 150)} />
+      {note && <div className="srcnote">{note}</div>}
+      {open && (
+        <div className="lookpop" role="listbox">
+          <div className="lookhead">Found in the old records: pick one to fill the form</div>
+          {hits.map((r, i) => {
+            const [t, d] = render(r)
+            return (
+              <div key={r.id} role="option" aria-selected={i === at}
+                className={'lookrow' + (i === at ? ' on' : '')}
+                onMouseDown={(e) => { e.preventDefault(); pick(r) }} onMouseEnter={() => setAt(i)}>
+                <b>{t}</b>{d && <span>{d}</span>}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// A supplier keyed in by hand. Type into ANY one of name, GSTIN, PAN or phone and
+// the suppliers already on record (the old software's included, since the
+// migration) that match are listed; picking one fills every other field. A
+// picked supplier is already on file, so saving then updates it instead of
+// making a second copy. A brand-new one is saved as new; the GSTIN alone still
+// fills its state and PAN.
+function NewSupplier({ toast, onClose, onSaved }) {
+  const blank = { name: '', gstin: '', pan: '', state: '', phone: '', email: '', address: '' }
+  const [v, setV] = useState(blank)
+  const [existing, setExisting] = useState(null)     // the record picked from the old data
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const fill = (r) => {
+    setV({ name: r.name || '', gstin: r.gstin || '',
+      pan: r.pan || (r.gstin ? r.gstin.slice(2, 12) : ''),
+      state: r.state || GST_STATES[(r.gstin || '').slice(0, 2)] || '',
+      phone: r.phone || '', email: r.email || '',
+      // the old records keep the address on several lines; the box is one line
+      address: (r.address || '').split(/\s*\n\s*/).map((x) => x.replace(/,\s*$/, '')).filter(Boolean).join(', ') })
+    setExisting(r); setErr('')
+  }
+  const look = (field) => (q) => api.supplierLookup(field, q)
+  const show = (r) => [r.name, [r.gstin, r.phone, r.state].filter(Boolean).join(' · ')]
+  const set = (k) => (x) => setV((o) => {
+    const n = { ...o, [k]: x }
+    if (k === 'gstin') {
+      const g = x.toUpperCase().replace(/\s/g, '')
+      n.gstin = g
+      if (g.length >= 2 && GST_STATES[g.slice(0, 2)] && (!o.state || o.state === GST_STATES[o.gstin.slice(0, 2)]))
+        n.state = GST_STATES[g.slice(0, 2)]
+      if (g.length >= 12 && (!o.pan || o.pan === o.gstin.slice(2, 12))) n.pan = g.slice(2, 12)
+    }
+    return n
+  })
+  const save = async () => {
+    if (!v.name.trim()) { setErr("Type the supplier's name."); return }
+    setBusy(true); setErr('')
+    try { onSaved(existing ? await api.updateSupplier(existing.id, v) : await api.createSupplier(v), !!existing) }
+    catch (e) { setErr(e.detail || 'Could not save the supplier'); setBusy(false) }
+  }
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal" style={{ width: 'min(620px, 100%)' }} onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === 'Escape') onClose(); if (e.key === 'Enter' && e.target.tagName === 'INPUT') save() }}>
+        <div className="modal-head">
+          <b>{existing ? 'Supplier on file' : 'New supplier'}</b>
+          <button className="modal-x" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-body">
+          {existing
+            ? <div className="lookbanner">Filled from <b>{existing.name}</b>, already on file
+                {existing.contact_person ? ` · contact ${existing.contact_person}` : ''}
+                {existing.bank?.name ? ` · bank ${existing.bank.name}${existing.bank.account_no ? ' ' + existing.bank.account_no : ''}` : ''}.
+                {' '}Saving updates this supplier.
+                <button className="link" onClick={() => { setExisting(null); setV(blank) }}>Start a new one instead</button></div>
+            : <div className="small" style={{ color: 'var(--muted)', marginBottom: 10 }}>
+                Type the name, GSTIN, PAN or phone. Matching suppliers from the old records are listed, and picking one fills the rest.</div>}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))', gap: '10px 14px' }}>
+            <LookupField label="Supplier name *" value={v.name} onChange={set('name')} wide autoFocus
+              search={look('name')} onPick={fill} render={show} exactKey="name" />
+            <LookupField label="GSTIN" value={v.gstin} onChange={set('gstin')} note="Fills the state and PAN"
+              search={look('gstin')} onPick={fill} render={show} exactKey="gstin" />
+            <LookupField label="PAN" value={v.pan} onChange={(x) => set('pan')(x.toUpperCase())}
+              search={look('pan')} onPick={fill} render={show} exactKey="pan" />
+            <Field label="State" value={v.state} onChange={set('state')} list={Object.values(GST_STATES)} />
+            <LookupField label="Phone" value={v.phone} onChange={set('phone')}
+              search={look('phone')} onPick={fill} render={show} exactKey="phone" />
+            <Field label="Email" value={v.email} onChange={set('email')} wide />
+            <Field label="Address" value={v.address} onChange={set('address')} wide />
+          </div>
+          {err && <div className="flagnote" style={{ marginTop: 10 }}>⚠ {err}</div>}
+        </div>
+        <div className="modal-foot" style={{ justifyContent: 'flex-end' }}>
+          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn primary" disabled={busy} onClick={save}>
+            {busy ? 'Saving…' : existing ? 'Save changes' : 'Save supplier'}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// Adding an agent / agency or a transporter by hand, on its master screen.
+// Until now these lists only filled themselves from what was read off invoices
+// and LR pages, so a new agency couldn't be picked until a document named it.
+// Type the name OR the phone: the ones already on record (the old software's
+// included) are listed, and picking one fills the other box and shows what the
+// old record knew (contact person, city, bank). A picked one is already on the
+// list, so the button then saves its phone instead of adding a copy.
+function AddParty({ kind, toast, onAdded }) {
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [existing, setExisting] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const what = kind === 'agents' ? 'agent / agency' : 'transporter'
+  const fill = (r) => { setName(r.name || ''); setPhone(r.phone || ''); setExisting(r) }
+  const look = (field) => (q) => api.partyLookup(kind, field, q)
+  const show = (r) => [r.name, [r.phone, r.contact_person, r.city].filter(Boolean).join(' · ')]
+  const reset = () => { setName(''); setPhone(''); setExisting(null) }
+  const save = async (e) => {
+    e.preventDefault()
+    if (!name.trim()) { toast(`Type the ${what}'s name`, 'err'); return }
+    setBusy(true)
+    try {
+      if (existing) {
+        await api.updateParty(kind, existing.id, { name: existing.name, phone })
+        toast(`Saved ${existing.name}`, 'ok')
+      } else {
+        await (kind === 'agents' ? api.addAgent : api.addTransport)({ name, phone })
+        toast(`Added ${name.trim()}`, 'ok')
+      }
+      reset()
+      onAdded()
+    } catch (err) { toast(err.detail || `Could not save the ${what}`, 'err') }
+    setBusy(false)
+  }
+  return (
+    <form onSubmit={save} style={{ marginBottom: 14, maxWidth: 680 }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <div style={{ flex: '2 1 240px' }}>
+          <LookupField label={`New ${what} *`} value={name} placeholder="Type a name: matches from the old records appear"
+            onChange={(x) => { setName(x); if (existing && x !== existing.name) setExisting(null) }}
+            search={look('name')} onPick={fill} render={show} exactKey="name" />
+        </div>
+        <div style={{ flex: '1 1 160px' }}>
+          <LookupField label="Phone" value={phone} placeholder="Or type the phone"
+            onChange={setPhone} search={look('phone')} onPick={fill} render={show} exactKey="phone" />
+        </div>
+        <button className="btn primary" disabled={busy} type="submit">
+          {busy ? 'Saving…' : existing ? 'Save phone' : '+ Add'}</button>
+      </div>
+      {existing && (
+        <div className="lookbanner" style={{ marginTop: 8 }}>
+          <b>{existing.name}</b> is already on the list
+          {existing.contact_person ? ` · contact ${existing.contact_person}` : ''}
+          {existing.city ? ` · ${existing.city}` : ''}
+          {existing.bank ? ` · bank ${existing.bank}` : ''}.
+          <button type="button" className="link" onClick={reset}>Clear</button>
+        </div>
+      )}
+    </form>
   )
 }
 
@@ -6382,7 +6623,7 @@ const voiceBlockedBecause = () => {
   return null
 }
 
-function VoiceButton({ onInterim, onSpoken, disabled }) {
+function VoiceButton({ onInterim, onSpoken, disabled, big }) {
   const [listening, setListening] = useState(false)
   const [err, setErr] = useState('')
   const [lang, setLang] = useState(() => {
@@ -6454,10 +6695,14 @@ function VoiceButton({ onInterim, onSpoken, disabled }) {
 
   return (
     <span className="askvoice">
-      <button className={'askmic' + (listening ? ' on' : '')} disabled={disabled}
+      <button className={'askmic' + (big ? ' big' : '') + (listening ? ' on' : '')} disabled={disabled}
         onClick={() => (listening ? stop() : start())}
         title={listening ? 'Stop listening' : `Ask by voice (${VOICE_LANGS.find(([l]) => l === lang)?.[2]})`}>
-        {listening ? '⏹' : '🎤'}
+        {big
+          ? (listening
+            ? <><span className="micdot" aria-hidden="true" />Listening… <small>tap to stop</small></>
+            : <><Icon name="mic" size={18} />Speak</>)
+          : (listening ? '⏹' : '🎤')}
       </button>
       {/* Which language to listen for. Two buttons rather than a select: it is a
           two-way switch someone flips mid-shift, not a setting to go and find. */}
@@ -6467,7 +6712,7 @@ function VoiceButton({ onInterim, onSpoken, disabled }) {
             disabled={listening} onClick={() => pickLang(l)}>{short}</button>
         ))}
       </span>
-      {listening && <span className="asklistening" title="Listening — speak your question">listening…</span>}
+      {listening && !big && <span className="asklistening" title="Listening — speak your question">listening…</span>}
       {err && <span className="askvoice-err" title={err}>{err}</span>}
     </span>
   )
@@ -6475,23 +6720,23 @@ function VoiceButton({ onInterim, onSpoken, disabled }) {
 
 function AskBar({ value, onChange, onAsk, busy, engine }) {
   return (
-    <div className="askbar">
-      <span className="ico" aria-hidden="true">✨</span>
+    <div className="askbar askcard">
+      <span className="ico" aria-hidden="true"><Icon name="sparkle" size={18} /></span>
       {/* the clear button is positioned against this wrapper, not the bar, so
           adding controls to the right of the input cannot displace it */}
       <span className="askfield">
         <input value={value} onChange={(e) => onChange(e.target.value)}
-          placeholder="Ask a question, or press 🎤 — “what did we buy last month”, “நிலுவை பாக்கி எவ்வளவு”"
+          placeholder="Ask a question — “what did we buy last month”, “நிலுவை பாக்கி எவ்வளவு”"
           title="Ask in English or Tamil, typed or spoken. The question is routed to one of the reports on the left."
           onKeyDown={(e) => { if (e.key === 'Enter' && value.trim()) onAsk() }} />
         {value && <button className="askclear" title="Clear" onClick={() => onChange('')}>×</button>}
       </span>
       {/* Spoken words land in the same box, so voice is a way of filling this
           control rather than a second path through the feature. */}
-      <VoiceButton onInterim={onChange} onSpoken={(t) => onAsk(t)} disabled={busy} />
+      <VoiceButton big onInterim={onChange} onSpoken={(t) => onAsk(t)} disabled={busy} />
       {/* onAsk() called with no argument on purpose — onClick={onAsk} would hand
           it the click event as the question text. */}
-      <button className="btn primary" disabled={busy || !value.trim()} onClick={() => onAsk()}
+      <button className="btn primary askgo" disabled={busy || !value.trim()} onClick={() => onAsk()}
         title="Find the report that answers this">{busy ? 'Reading…' : 'Ask'}</button>
       {engine === 'keywords' && (
         <span className="askengine" title={'No vision/API key is set, so questions are matched on keywords rather than read. '
@@ -6804,8 +7049,8 @@ function Reports() {
             <span className="small">{storeEntry?.group_label} · run by the Store
               {storeKey && storeAt[storeKey] && <> · loaded {storeAt[storeKey].toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</>}</span>
             <div style={{ flex: 1 }} />
-            <button className="btn" onClick={() => storeKey && reloadStore(storeKey)}
-              title="Run this report again for the latest figures">↻ Refresh</button>
+            <button className="cd-refresh" onClick={() => storeKey && reloadStore(storeKey)}
+              title="Run this report again for the latest figures"><Icon name="refresh" size={15} /> Refresh</button>
           </div>
           {/* The shop's own page for each report — its filters, its table and its
               CSV export, exactly as Store → Store Reports shows it. Same origin,
@@ -6963,7 +7208,7 @@ function VisionSettings({ onClose, onChanged, toast }) {
       <div style={{ width: 540, maxWidth: 'calc(100vw - 32px)', background: 'var(--panel)', border: '1px solid var(--line)',
         borderRadius: 12, padding: 24, boxShadow: 'var(--shadow-3)' }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', alignItems: 'center', marginBottom: 6 }}>
-          <h2 style={{ margin: 0, fontSize: 18 }}>👁 Vision extraction</h2>
+          <h2 style={{ margin: 0, fontSize: 18 }}>Vision extraction</h2>
           <div className="spacer" style={{ flex: 1 }} />
           <button className="btn" style={{ padding: '2px 9px' }} onClick={onClose}>×</button>
         </div>
@@ -10598,10 +10843,10 @@ const BUILTIN_MASTERS = [
     'From GRN PRODUCT DETAILS.xlsx — what every product is classified as'],
   ['units', 'Unit Types', 'Unit & Conversion Master', '⚖',
     'Pieces in a dozen, pieces in a pair — what a billed dozen becomes on the shelf'],
-  ['agents', 'Agents', 'Agent Master', '👤',
-    'Fills itself from the agent named on invoices and LR pages'],
+  ['agents', 'Agents / Agencies', 'Agent Master', '👤',
+    'Add one by hand, or it fills itself from the agent named on invoices and LR pages'],
   ['transports', 'Transporters', 'Transport Master', '🚚',
-    'Fills itself from the transporter named on invoices and LR pages'],
+    'Add one by hand, or it fills itself from the transporter named on invoices and LR pages'],
   ...OPTION_TABS.map(([k, label, blurb, fixed]) =>
     [k, label, fixed ? 'Fixed list' : 'Open list', '▤', blurb]),
 ]
@@ -10712,6 +10957,8 @@ function Masters({ toast }) {
       const rows = key === 'agents' ? agents : transports
       return (
         <MasterPane title={label} sub={`${rows.length} on record`} onBack={back}>
+          <AddParty kind={key} toast={toast} onAdded={() => (key === 'agents'
+            ? api.agents().then(setAgents) : api.transports().then(setTransports))} />
           {rows.length === 0 && <div className="empty" style={{ marginTop: 24 }}>None yet.</div>}
           {rows.map((r) => (
             <div key={r.id} style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 8, padding: '11px 14px', marginBottom: 7, maxWidth: 520 }}>
@@ -12075,18 +12322,19 @@ const NOTIF_LEVEL = {
 // render the same row, so a notice never says two different things in two places.
 function NoticeRow({ n, onOpen, onRead, onMute, compact }) {
   return (
-    <div className={'notice' + (n.unread ? ' unread' : '')}>
-      <span className="ndot" title={NOTIF_LEVEL[n.level]?.label}>{n.dot}</span>
+    <div className={'notice lv-' + (n.level || 'info') + (n.unread ? ' unread' : '')}>
+      <span className="ndot" title={NOTIF_LEVEL[n.level]?.label}>
+        <Icon name={n.level === 'critical' ? 'alerttri' : n.level === 'warn' ? 'alertcircle' : 'info'} size={16} stroke={1.75} /></span>
       <div className="nbody">
         <div className="ntitle">{n.title}</div>
         <div className="nsub">{n.body}</div>
         <div className="nmeta">
-          {n.waiting ? <>waiting {n.waiting}</> : null}
+          {n.waiting ? <><Icon name="clock" size={12} stroke={1.75} /> waiting {n.waiting}</> : null}
           {n.read_by ? <> · read by {n.read_by}</> : null}
         </div>
       </div>
       <div className="nacts">
-        <button className="btn" onClick={() => onOpen(n)} title="Open the screen that clears this">Open</button>
+        <button className="btn nopen" onClick={() => onOpen(n)} title="Open the screen that clears this">Open <Icon name="arrowright" size={13} /></button>
         {!compact && n.unread && (
           <button className="btn" onClick={() => onRead(n)} title="Acknowledge it at this count — it comes back if it grows">Mark read</button>
         )}
@@ -12429,8 +12677,8 @@ function DeadStock({ toast, go, intent, onIntentUsed }) {
           Stock that has stopped moving, what it is worth to clear, and whether the clearance worked
         </div>
         <div style={{ flex: 1 }} />
-        <button className="btn" onClick={() => readCache.refresh(loadSummary)} disabled={busy}
-          title="Re-read the stock, the till and the ledger">{busy ? 'Reading…' : '↻ Refresh'}</button>
+        <button className="cd-refresh" onClick={() => readCache.refresh(loadSummary)} disabled={busy}
+          title="Re-read the stock, the till and the ledger"><Icon name="refresh" size={15} /> {busy ? 'Reading…' : 'Refresh'}</button>
       </div>
 
       <div style={{ padding: '14px var(--gutter) 0' }}>
@@ -13952,7 +14200,7 @@ function Users({ toast, me }) {
           start where every other module's title starts. It wears the same band
           as the rest now, and the card below it holds the page's gutter. */}
       <div className="pagehead">
-        <h2>👤 Users &amp; Access</h2>
+        <h2>Users &amp; Access</h2>
         <div className="pagesub small">
           Who can sign in, and what each account is allowed to open
         </div>
@@ -14782,7 +15030,7 @@ function Locations({ toast }) {
           and the tills standing on them
         </div>
         <div style={{ flex: 1 }} />
-        <button className="btn" onClick={() => readCache.refresh(load)}>↻ Refresh</button>
+        <button className="cd-refresh" onClick={() => readCache.refresh(load)}><Icon name="refresh" size={15} /> Refresh</button>
         <button className="btn primary" onClick={() => setEdit({ kind: 'warehouse' })}>
           + New warehouse</button>
       </div>
@@ -15017,8 +15265,9 @@ function TraceChain({ chain }) {
   )
 }
 
-function AskAnything({ go, big, placeholder, seed }) {
+function AskAnything({ go, big, wide, placeholder, seed }) {
   const [q, setQ] = useState('')
+  const chipRow = useRef(null)
   const [ans, setAns] = useState(null)
   const [busy, setBusy] = useState(false)
   const [meta, setMeta] = useState(null)
@@ -15096,18 +15345,22 @@ function AskAnything({ go, big, placeholder, seed }) {
 
   const read = ans?.interpretation
   return (
-    <div className={'cc-ask' + (big ? ' big' : '')}>
+    <div className={'cc-ask' + (big ? ' big' : '') + (wide ? ' wide' : '')}>
       <div className="askbar">
-        <span className="ico" aria-hidden="true">✨</span>
+        <span className="ico" aria-hidden="true">{wide ? <Icon name="waveform" size={19} /> : big ? <Icon name="sparkle" size={18} /> : '✨'}</span>
         <span className="askfield">
           <input value={q} onChange={(e) => setQ(e.target.value)}
-            placeholder={placeholder || 'Ask anything — press 🎤 and say “today’s total invoices” — or paste a GRN, bill or QR code'}
+            placeholder={placeholder || (wide
+              ? 'Ask anything, or press Speak and say “today’s total sales”, “today’s billing” or “which floor has the highest sales?”'
+              : big
+              ? 'Ask anything, or paste a GRN, bill or QR code…'
+              : 'Ask anything — press 🎤 and say “today’s total invoices” — or paste a GRN, bill or QR code')}
             title="Speak it or type it, in English or Tamil. A code pasted here is tracked end to end."
             onKeyDown={(e) => { if (e.key === 'Enter' && q.trim()) run() }} />
           {q && <button className="askclear" title="Clear" onClick={() => { setQ(''); setAns(null) }}>×</button>}
         </span>
-        <VoiceButton onInterim={setQ} onSpoken={(t) => { spoken.current = true; run(t) }} disabled={busy} />
-        <button className="btn primary" disabled={busy || !q.trim()} onClick={() => run()}>
+        <VoiceButton big={big} onInterim={setQ} onSpoken={(t) => { spoken.current = true; run(t) }} disabled={busy} />
+        <button className="btn primary askgo" disabled={busy || !q.trim()} onClick={() => run()}>
           {busy ? 'Working…' : 'Ask'}</button>
         {meta?.engine === 'keywords' && (
           <span className="askengine" title="No AI key is set, so questions are matched on keywords rather than read as sentences. A super admin can set one in the top bar.">
@@ -15115,14 +15368,28 @@ function AskAnything({ go, big, placeholder, seed }) {
         )}
       </div>
 
-      {!ans && big && (
-        <div className="cc-voicehint small">
-          🎤 Press the microphone and say it — “today’s total sales”, “today’s total
-          invoices”, “today’s total LR entries”, “today’s billing”, “which floor has
-          the highest sales” — in English or Tamil. The answer is read back to you.
+      {!ans && big && !wide && (
+        <div className="cc-voicehint">
+          <span className="vh-badge"><Icon name="mic" size={13} /> Voice</span>
+          <span>Press <b>Speak</b> and say <i>“today’s total sales”</i>, <i>“today’s billing”</i> or
+            <i> “which floor has the highest sales”</i> — in English or Tamil. The answer is read back to you.</span>
         </div>
       )}
-      {!ans && meta?.examples && (
+      {!ans && meta?.examples && wide && (
+        <div className="cc2-chips">
+          <div className="cc2-chiprow" ref={chipRow}>
+            {meta.examples.slice(0, 10).map((e, i) => (
+              <button key={e.q} className={'cc2-chip' + (i === 0 ? ' first' : '')} title={e.note}
+                onClick={() => { setQ(e.q); run(e.q) }}>
+                {i === 0 && <Icon name="trending" size={15} />}{e.q}</button>
+            ))}
+          </div>
+          <button className="cc2-chipmore" title="More questions" aria-label="More questions"
+            onClick={() => chipRow.current?.scrollBy({ left: 320, behavior: 'smooth' })}>
+            <Icon name="chevron" size={16} /></button>
+        </div>
+      )}
+      {!ans && meta?.examples && !wide && (
         <div className="cc-examples">
           {meta.examples.slice(0, big ? 8 : 6).map((e) => (
             <button key={e.q} className="cc-chip" title={e.note}
@@ -15295,59 +15562,80 @@ function CommandCenter({ go, toast, user, role, onEnter, active = true }) {
     return w ? { id: w.warehouse_id, name: w.name, code: w.code } : null
   }
   const series = ov?.series
+  // Today against the day before, from the fortnight the server already sent.
+  const dayDelta = (vals) => {
+    if (!vals || vals.length < 2) return null
+    const now = +vals[vals.length - 1] || 0, prev = +vals[vals.length - 2] || 0
+    if (!prev) return { pct: now ? null : 0, up: true }
+    return { pct: Math.round(((now - prev) / prev) * 100), up: now >= prev }
+  }
+  // Units in minus out, running — the shape of the stock over the fortnight.
+  const netUnits = (s) => {
+    if (!s?.inward) return null
+    let run = 0
+    return s.inward.map((v, i) => (run += (+v || 0) - (+s.outward[i] || 0)))
+  }
+  const downloadSeries = () => {
+    if (!series) return
+    const cols = ['Day', 'Sales', 'Purchases', 'Payments', 'Returns', 'Units in', 'Units out']
+    const rows = series.labels.map((l, i) => [series.days?.[i] || l, series.sales[i], series.purchases[i],
+      series.payments[i], series.returns[i], series.inward[i], series.outward[i]])
+    const csv = [cols, ...rows].map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')
+    const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }))
+    const a = document.createElement('a')
+    a.href = url; a.download = `command_center_${series.days?.[series.days.length - 1] || 'fortnight'}.csv`
+    a.click(); URL.revokeObjectURL(url)
+  }
   const chart = () => {
     if (!series) return null
     if (view === 'movement') {
       return (
-        <ChartCard title="Units in and out, per day" columns={['Day', 'In', 'Out']}
-          rows={series.labels.map((l, i) => [l, fmtQty(series.inward[i]), fmtQty(series.outward[i])])}
-          legend={<Legend items={[{ label: 'Inward', color: 'var(--viz-1)' },
-            { label: 'Outward', color: 'var(--viz-2)' }]} />}>
-          <GroupedBars labels={series.labels} unit="units"
-            series={[{ name: 'Inward', values: series.inward },
-              { name: 'Outward', values: series.outward }]} />
-        </ChartCard>
+        <CcTrend title="Stock movement — the last fortnight" note="Units into and out of the warehouses"
+          labels={series.labels} unit="units"
+          lines={[{ name: 'Units in', values: series.inward, color: '#1F7A55' },
+            { name: 'Units out', values: series.outward, color: '#F0A43A' }]} />
       )
     }
-    const values = series[view] || []
     const meta = CC_SERIES.find(([key]) => key === view)
+    const lines = [{ name: meta[1], values: series[view] || [], color: '#1F7A55' }]
+    // Sales are read against what came back, as the mockup's two lines do.
+    if (view === 'sales') lines.push({ name: 'Returns', values: series.returns || [], color: '#F0A43A' })
     return (
-      <ChartCard title={`${meta[1]} — the last fortnight`} note={meta[2]}
-        columns={['Day', meta[1]]}
-        rows={series.labels.map((l, i) => [l, short(values[i])])}>
-        <LineChart labels={series.labels} values={values} unit="₹" />
-      </ChartCard>
+      <CcTrend title={`${meta[1]} — the last fortnight`} note={meta[2]}
+        labels={series.labels} unit="₹" lines={lines} />
     )
   }
 
   return (
-    <div className="screen scrolls">
-      <div className="pagehead">
-        <h2>🧭 Command Center</h2>
-        <div className="pagesub">
-          {ov ? `${ov.label} · ${ov.counts?.warehouses ?? 0} warehouse(s), ${ov.counts?.stores ?? 0} store(s), ${ov.counts?.counters ?? 0} till(s)` : 'The whole business on one screen'}
-          {ov?.scope?.warehouse ? ` · ${ov.scope.warehouse} only`
-            : ov?.scope?.restricted ? ' · your allotted warehouses only' : ''}
+    <div className="screen scrolls cd cc2">
+      <div className="cc2-head">
+        <div className="cc2-title">
+          <h2>Command Center</h2>
+          <p>Get a complete overview of your business operations
+            {ov?.scope?.warehouse ? ` · ${ov.scope.warehouse} only`
+              : ov?.scope?.restricted ? ' · your allotted warehouses only' : ''}</p>
         </div>
         {/* Scopes the WHOLE screen — tiles, charts, alerts and activity — to one
             building, the way the Central Dashboard's picker does. The warehouse
             table below is the other way in: click a row. */}
-        <select className="sel" value={scope || ''} style={{ minWidth: 190 }}
-          title="Show one warehouse — its stock, its stores' takings, its GRNs and its people"
-          onChange={(e) => setScope(e.target.value ? +e.target.value : null)}>
-          <option value="">All warehouses</option>
-          {(ov?.places?.picker || []).map((w) => (
-            <option key={w.warehouse_id} value={w.warehouse_id}>{w.name}</option>
-          ))}
-        </select>
-        <input type="date" value={day} max={ov?.day} style={{ width: 150 }}
-          title="Look at another business day" onChange={(e) => setDay(e.target.value)} />
-        {day && <button className="btn" onClick={() => setDay('')}>Today</button>}
-        <button className="btn" onClick={() => readCache.refresh(load)} disabled={busy}>{busy ? 'Reading…' : 'Refresh'}</button>
+        <div className="cc2-tools">
+          <UiSelect icon="building" label="Warehouse" minWidth={190}
+            title="Show one warehouse — its stock, its stores' takings, its GRNs and its people"
+            value={scope || ''} onChange={(v) => setScope(v ? +v : null)}
+            options={[{ value: '', label: 'All Warehouses' },
+              ...(ov?.places?.picker || []).map((w) => ({ value: w.warehouse_id, label: w.name }))]} />
+          <label className="cc2-date" title="Look at another business day">
+            <Icon name="calendar" size={18} />
+            <input type="date" value={day} max={ov?.day} onChange={(e) => setDay(e.target.value)} />
+          </label>
+          {day && <button className="cc2-btn" onClick={() => setDay('')}>Today</button>}
+          <button className="cc2-btn refresh" onClick={() => readCache.refresh(load)} disabled={busy}>
+            <Icon name="refresh" size={17} /> {busy ? 'Reading…' : 'Refresh'}</button>
+        </div>
       </div>
 
       <div className="screenbody">
-        <AskAnything go={go} big seed={seed} />
+        <AskAnything go={go} big wide seed={seed} />
 
         {err && <div className="warnbox" style={{ marginBottom: 14 }}>
           <h4>Some of this could not be read</h4>
@@ -15363,55 +15651,83 @@ function CommandCenter({ go, toast, user, role, onEnter, active = true }) {
               </div>
             )}
 
-            <div className="dgrid" style={{ marginBottom: 'var(--sp-4)' }}>
-              <DashTile label={`${ov.label}'s Sales`} value={short(k.sales?.value)} accent="money"
-                sub={`${n0(k.sales?.bills || 0)} bill(s) · ${fmtQty(k.sales?.units || 0)} units`}
-                hint={`Billed ₹${money(k.sales?.gross || 0)} less ₹${money(k.sales?.returns || 0)} of customer returns`}
-                onClick={() => go('central')} />
-              <DashTile label="Purchases" value={short(k.purchases?.value)} accent="stock"
-                sub={`${n0(k.purchases?.grns || 0)} GRN(s) · ${fmtQty(k.purchases?.units || 0)} units`}
-                hint="GRNs posted today — goods that actually became stock"
-                onClick={() => go('purchases')} />
-              <DashTile label="Stock Value" value={short(k.stock_value?.value)} accent="count"
-                sub={`${fmtQty(k.stock_value?.qty || 0)} units · ${n0(k.stock_value?.items || 0)} items`}
-                hint="Quantity × each warehouse's own weighted-average cost"
-                onClick={() => go('inventory')} />
-              <DashTile label="Profit" value={short(k.profit?.value)} accent="money"
-                tone={k.profit?.value > 0 ? 'ok' : ''}
-                sub={k.profit?.margin_pct != null ? `${k.profit.margin_pct}% margin` : 'no sales yet'}
-                hint="Store sales before tax, less what those goods cost at the till" />
+            <div className="cc2-top v2">
+              <button className="cc2-hero2" onClick={() => go('central')}
+                title={`Billed ₹${money(k.sales?.gross || 0)} less ₹${money(k.sales?.returns || 0)} of customer returns — open the Central Dashboard`}>
+                <span className="h2-left">
+                  <span className="h2-label"><span className="cc2-kic"><Icon name="cart" size={18} /></span>{ov.label}'s Sales</span>
+                  <span className="h2-val">{short(k.sales?.value)}</span>
+                  <CcDelta delta={dayDelta(series?.sales)} />
+                  <span className="h2-stats">
+                    <span><b>{n0(k.sales?.bills || 0)}</b>bills</span>
+                    <span><b>{fmtQty(k.sales?.units || 0)}</b>units</span>
+                    <span><b>{k.sales?.bills ? short((k.sales?.value || 0) / k.sales.bills) : '—'}</b>avg bill</span>
+                  </span>
+                </span>
+                <span className="h2-right">
+                  <CcBars values={series?.sales} labels={series?.labels} />
+                </span>
+              </button>
+              <div className="cc2-side2">
+                <CcTile2 icon="cart" tone="blue" label="Purchases" value={short(k.purchases?.value)}
+                  delta={dayDelta(series?.purchases)} bars={series?.purchases}
+                  hint={`${n0(k.purchases?.grns || 0)} GRN(s) · ${fmtQty(k.purchases?.units || 0)} units — goods that actually became stock`}
+                  onClick={() => go('purchases')} />
+                <CcTile2 icon="boxes" tone="amber" label="Stock Value" value={short(k.stock_value?.value)}
+                  sub={`${fmtQty(k.stock_value?.qty || 0)} units · ${n0(k.stock_value?.items || 0)} items`}
+                  hint="Quantity × each warehouse's own weighted-average cost"
+                  onClick={() => go('inventory')} />
+                <CcTile2 icon="trending" tone="teal" label="Profit" value={short(k.profit?.value)}
+                  sub={k.profit?.margin_pct != null ? `${k.profit.margin_pct}% margin` : 'no sales yet'}
+                  meter={k.profit?.margin_pct}
+                  hint="Store sales before tax, less what those goods cost at the till" />
+              </div>
             </div>
 
-            <div className="dgrid small-tiles" style={{ marginBottom: 'var(--sp-4)' }}>
-              <DashTile label="Warehouses" value={n0(ov.counts?.warehouses || 0)} accent="count"
-                sub="open" onClick={() => go('locations')} />
-              <DashTile label="Stores" value={n0(ov.counts?.stores || 0)} accent="count"
-                sub="selling" onClick={() => go('locations')} />
-              <DashTile label="POS Counters" value={n0(ov.counts?.counters || 0)} accent="count"
-                sub="tills" onClick={() => go('locations')} />
+            <div className="cc2-badges">
+              <CcBadge icon="building" tone="green" value={n0(ov.counts?.warehouses || 0)} label="Warehouses" live
+                onClick={() => go('locations')} />
+              <CcBadge icon="store" tone="blue" value={n0(ov.counts?.stores || 0)} label="Stores selling" live
+                onClick={() => go('locations')} />
+              <CcBadge icon="calc" tone="violet" value={n0(ov.counts?.counters || 0)} label="POS counters"
+                onClick={() => go('locations')} />
               {ov.counts?.users != null && (
-                <DashTile label="Users" value={n0(ov.counts.users)} accent="count"
-                  sub="can sign in" onClick={() => go('users')} />
+                <CcBadge icon="users" tone="teal" value={n0(ov.counts.users)} label="Users can sign in" onClick={() => go('users')} />
               )}
-              <DashTile label="Low Stock" value={n0(k.low_stock?.count || 0)} accent="back"
-                tone={k.low_stock?.count ? 'warn' : ''} sub="in the stores"
+              <CcBadge icon="alerttri" tone="amber" value={n0(k.low_stock?.count || 0)} label="Low in stores"
                 hint="Store products at or below their reorder level" />
-              <DashTile label="Returns" value={short(k.returns?.value)} accent="back"
-                sub={`${n0(k.returns?.store_notes || 0)} customer · ${n0(k.returns?.debit_notes || 0)} supplier`} />
+              <CcBadge icon="undo" tone="rose" value={short(k.returns?.value)} label="Returns"
+                hint={`${n0(k.returns?.store_notes || 0)} customer · ${n0(k.returns?.debit_notes || 0)} supplier`} />
             </div>
 
-            <Section id="cc.flow" title="Business overview"
-              summary={CC_SERIES.find(([key]) => key === view)[1]}
-              actions={
-                <span className="segbar">
-                  {CC_SERIES.map(([key, label]) => (
-                    <button key={key} className={'seg' + (view === key ? ' on' : '')}
-                      aria-pressed={view === key}
-                      onClick={(e) => { e.stopPropagation(); setView(key) }}>{label}</button>
-                  ))}
-                </span>}>
-              {chart()}
-            </Section>
+            <div className="cc2-tabbar">
+              <div className="cc2-tabs" role="tablist">
+                {CC_SERIES.map(([key, label]) => (
+                  <button key={key} role="tab" aria-selected={view === key}
+                    className={'cc2-tab' + (view === key ? ' on' : '')} onClick={() => setView(key)}>
+                    {view === key && <Icon name="bars" size={16} />}{label === 'Stock movement' ? 'Stock Movement' : label}</button>
+                ))}
+              </div>
+              <span className="spacer" />
+              <span className="cc2-period" title="The charts and insights cover the 14 business days up to the day shown">
+                <Icon name="calendar" size={15} /> Last 14 days</span>
+              <button className="cc2-iconbtn" title="Download these figures as a spreadsheet"
+                aria-label="Download" onClick={downloadSeries}><Icon name="download" size={18} /></button>
+            </div>
+
+            <div className="cc2-row">
+              <div className="cc2-card cc2-chart">{chart()}</div>
+              <CcInsights series={series} lowStock={k.low_stock?.count || 0} short={short} />
+              <div className="cc2-cta">
+                <span className="cc2-cta-pill"><Icon name="bars" size={14} stroke={2.6} /> Reports</span>
+                <h3>Track your business with <em>real-time insights</em></h3>
+                <p>Sales, stock, purchases and GST, for any day or period.</p>
+                <button onClick={() => go('reports')}>View Reports <Icon name="arrowright" size={16} /></button>
+                <span className="cc2-cta-bars" aria-hidden="true">
+                  {[38, 58, 46, 74, 92].map((hgt, i) => <i key={i} style={{ height: hgt + '%' }} />)}
+                </span>
+              </div>
+            </div>
 
             {/* ---- one row per warehouse: what it holds AND what its shops took ---- */}
             <Section id="cc.warehouses" title="Warehouses"
@@ -15706,7 +16022,7 @@ function AuditTrail({ go }) {
   return (
     <div className="screen scrolls">
       <div className="pagehead">
-        <h2>📝 Audit Trail</h2>
+        <h2>Audit Trail</h2>
         <div className="pagesub">Every change, who made it and where — newest first</div>
         <div style={{ flex: 1 }} />
         <SearchBox value={f.q} onChange={(v) => set('q', v)} placeholder="Search the trail…" style={{ width: 280 }} />
@@ -15798,8 +16114,9 @@ function AuditTrail({ go }) {
 //  tiles, a table and two charts that fetched each part separately would open
 //  in N round trips.
 // ==========================================================================
-function CentralDashboard({ toast, go, onEnter, active = true }) {
+function CentralDashboard({ toast, go, onEnter, storeHome = 'pos:home', active = true }) {
   const [ov, setOv] = useState(null)
+  const [storeView, setStoreView] = useState('list')     // Stores / POS as a list or as cards
   const [err, setErr] = useState(null)
   const [scope, setScope] = useState(null)      // warehouse id, or null for all
   const [days, setDays] = useState(14)
@@ -15853,167 +16170,189 @@ function CentralDashboard({ toast, go, onEnter, active = true }) {
   const stores = ov?.stores || []
   const tf = ov?.transfers || { totals: {}, warehouses: [] }
 
+  const storesCsv = () => {
+    const head = ['Store / POS', 'Code', 'Warehouse', 'Trades in', 'Type', 'Tills', 'Status']
+    const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
+    const lines = [head, ...stores.map((x) => [x.name, x.code, x.warehouse || '', x.catalogue || '',
+      x.type, x.terminals, x.active ? 'Active' : 'Closed'])].map((r) => r.map(cell).join(','))
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/csv' }))
+    a.download = 'stores-pos.csv'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+
   return (
-    <div className="screen scrolls">
-      <div className="pagehead">
-        <h2>Central Dashboard</h2>
-        <div className="pagesub">Every warehouse at once — stock, value, stores, POS sales and what moved</div>
-        <select value={scope || ''} style={{ minWidth: 200 }}
-          onChange={(e) => setScope(e.target.value ? +e.target.value : null)}
-          title="Scope the tiles and the chart to one warehouse">
-          <option value="">All warehouses</option>
-          {rows.map((w) => (
-            <option key={w.warehouse_id} value={w.warehouse_id}>{w.name}</option>
-          ))}
-        </select>
-        <select value={days} style={{ minWidth: 120 }}
-          onChange={(e) => setDays(+e.target.value)}
-          title="How far back the movement chart looks">
-          <option value={7}>Last 7 days</option>
-          <option value={14}>Last 14 days</option>
-          <option value={30}>Last 30 days</option>
-          <option value={90}>Last 90 days</option>
-        </select>
-        <button className="btn" onClick={() => readCache.refresh(load)}>Refresh</button>
+    <div className="screen scrolls cd">
+      <div className="cd-head">
+        <div className="cd-title">
+          <h2>Central Dashboard</h2>
+        </div>
+        <div className="cd-tools">
+          <UiSelect icon="building" label="Warehouse" minWidth={190}
+            title="Scope the tiles and the chart to one warehouse"
+            value={scope || ''} onChange={(v) => setScope(v ? +v : null)}
+            options={[{ value: '', label: 'All Warehouses' },
+              ...rows.map((w) => ({ value: w.warehouse_id, label: w.name }))]} />
+          <UiSelect icon="calendar" label="Period" minWidth={160} align="end"
+            title="How far back the movement chart looks"
+            value={days} onChange={(v) => setDays(+v)}
+            options={[{ value: 7, label: 'Last 7 Days' }, { value: 14, label: 'Last 14 Days' },
+              { value: 30, label: 'Last 30 Days' }, { value: 90, label: 'Last 90 Days' }]} />
+          <button className="cd-refresh" onClick={() => readCache.refresh(load)}>
+            <Icon name="refresh" size={18} /> Refresh</button>
+        </div>
       </div>
 
       <div className="screenbody">
-        {/* The same question box the Command Center leads with. An admin never
-            sees that screen, and "what did we sell today" is not a question only
-            the owner asks — so it is here too, answered inside whatever
-            warehouses this account is allotted. */}
-        <AskAnything go={go} />
-
         {err && <div className="warnbox" style={{ marginBottom: 14 }}>
           <h4>The dashboard could not be read</h4>
           <div className="small" style={{ color: 'var(--text-2)' }}>{err}</div></div>}
 
         {!ov ? <div className="empty" style={{ marginTop: 40 }}>Loading…</div> : (
           <FitPages>
-            <div className="dgrid" style={{ marginBottom: 'var(--sp-4)' }}>
-              <DashTile label="Total Warehouses" value={t.warehouses ?? 0}
-                accent="count" sub={scoped ? scoped.name : 'active'}
+            <div className="cd-tiles">
+              <CdTile icon="building" tone="t-green" label="Total Warehouses" value={t.warehouses ?? 0}
+                live={!scoped} sub={scoped ? scoped.name : 'Active'}
                 hint="Warehouses that are open. A closed one keeps its history and stops being offered."
                 onClick={() => go && go('locations')} />
-              <DashTile label="Total Stores / POS" value={t.stores ?? 0}
-                accent="count" sub={scope ? 'supplied by this warehouse' : 'active'}
+              <CdTile icon="store" tone="t-blue" label="Total Stores / POS" value={t.stores ?? 0}
+                live={!scope} sub={scope ? 'supplied by this warehouse' : 'Active'}
                 hint="Stores that sell. Their stock lives in the shop's own till database."
                 onClick={() => go && go('locations')} />
-              <DashTile label="Total Inventory (Qty)" value={fmtQty(t.qty)}
-                accent="stock" sub={`${t.items ?? 0} distinct item(s)`}
+              <CdTile icon="boxes" tone="t-violet" label="Total Inventory (Qty)" value={fmtQty(t.qty)}
+                sub={`${t.items ?? 0} distinct item(s)`}
                 hint="Units on hand, counted in each product's own unit."
                 onClick={() => go && go('inventory')} />
-              <DashTile label="Total Value" value={'₹ ' + money(t.value)}
-                accent="money" sub="at weighted-average cost"
+              <CdTile icon="rupee" tone="t-amber" label="Total Value" value={'₹ ' + money(t.value)}
+                sub="at weighted-average cost"
                 hint="Quantity × the warehouse's own average cost, summed."
                 onClick={() => go && go('inventory')} />
-              <DashTile label="Today's Inward" value={fmtQty(ov.today?.inward)}
-                accent="move" sub="units received" tone={ov.today?.inward ? 'ok' : ''}
+              <CdTile icon="inward" tone="t-teal" label="Today's Inward" value={fmtQty(ov.today?.inward)}
+                sub="units received"
                 hint="Everything that added stock today — receipts and transfers in."
                 onClick={() => go && go('purchases')} />
-              <DashTile label="Today's Outward" value={fmtQty(ov.today?.outward)}
-                accent="move" sub="units dispatched" tone={ov.today?.outward ? 'ok' : ''}
+              <CdTile icon="outward" tone="t-orange" label="Today's Outward" value={fmtQty(ov.today?.outward)}
+                sub="units dispatched"
                 hint="Everything that removed stock today — dispatches, transfers out, returns."
                 onClick={() => go && go('outward')} />
             </div>
 
-            <Section id="cd.overview" title="Warehouse Overview"
-              summary={`${rows.length} warehouse(s)`}>
-              <div className="tablewrap">
-                <table className="items">
+            <div className="cd-card">
+              <div className="cd-cardhead">
+                <Icon name="building" size={24} />
+                <h3>Warehouse Overview</h3>
+                <span className="spacer" />
+                <button className="cd-btn" onClick={() => go && go('locations')}
+                  title="Every warehouse and store, under Locations">
+                  View Details <Icon name="arrowright" size={16} /></button>
+              </div>
+              <div className="cd-tablewrap">
+                <table className="cd-table">
                   <thead><tr>
                     <th>Warehouse</th><th>Code</th><th>Location</th><th>Trades in</th>
-                    <th className="num">Stores / POS</th>
-                    <th className="num">Stock (Qty)</th>
-                    <th className="num">Stock Value</th>
-                    <th>Status</th>
-                    <th></th>
+                    <th>Stores / POS</th><th>Stock (Qty)</th><th>Stock Value</th>
+                    <th>Status</th><th>Action</th>
                   </tr></thead>
                   <tbody>
                     {!rows.length && (
-                      <tr><td colSpan={9} className="small" style={{ padding: 16 }}>
-                        No warehouses yet. Add one under Locations.</td></tr>
+                      <tr><td colSpan={9} className="cd-none">No warehouses yet. Add one under Locations.</td></tr>
                     )}
                     {rows.map((w) => (
                       <tr key={w.warehouse_id}
                         className={w.warehouse_id === scope ? 'sel' : ''}
                         style={{ cursor: 'pointer' }}
-                        title="Scope this dashboard to this warehouse"
-                        onClick={() => setScope(w.warehouse_id === scope ? null : w.warehouse_id)}>
-                        <td><b>{w.name}</b></td>
-                        <td className="mono small">{w.code || '—'}</td>
-                        <td className="small">{w.address || '—'}</td>
-                        <td className="small">{w.catalogue || '—'}</td>
-                        <td className="num">{w.store_count}</td>
-                        <td className="num mono">{fmtQty(w.qty)}</td>
-                        <td className="num mono">₹ {money(w.value)}</td>
-                        <td>{w.active
-                          ? <span className="badge confirmed">Active</span>
-                          : <span className="badge review">Closed</span>}</td>
-                        {/* The way IN. Everything from here — LR entry, invoices,
-                            GRN, inventory, labels, outward, inward, returns —
-                            then shows this warehouse's work and nobody else's. */}
-                        <td><button className="btn" style={{ padding: '2px 10px' }}
-                          title={`Work inside ${w.name} — every screen shows only its own`}
-                          onClick={(e) => { e.stopPropagation(); onEnter && onEnter(w) }}>
-                          Open →</button></td>
+                        title={`Open ${w.name}`}
+                        onClick={() => onEnter && onEnter(w)}>
+                        <td className="cd-name"><i className={w.active ? 'on' : ''} />{w.name}</td>
+                        <td>{w.code || '—'}</td>
+                        <td>{w.address || '—'}</td>
+                        <td>{w.catalogue || '—'}</td>
+                        <td>{w.store_count}</td>
+                        <td>{fmtQty(w.qty)}</td>
+                        <td className="cd-money">₹ {money(w.value)}</td>
+                        <td><CdStatus active={w.active} /></td>
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <CdMenu label="Open" title={`Work inside ${w.name} — every screen shows only its own`}
+                            items={[
+                              { label: 'Warehouse', hint: `Everything at ${w.name}`, run: () => onEnter && onEnter(w) },
+                              { label: 'Store / POS', hint: 'Billing, floor sales and store stock',
+                                run: () => onEnter && onEnter(w, storeHome) },
+                            ]} />
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-              <div className="items-foot">
+              <div className="cd-foot">
+                <Icon name="bars" size={20} />
                 <span>{rows.length} warehouse(s)</span>
                 <span>Σ qty <b>{fmtQty(sum(rows, (r) => r.qty))}</b></span>
                 <span>Σ value <b>₹ {money(sum(rows, (r) => r.value))}</b></span>
-                <span className="spacer" />
-                <button className="btn" disabled={busy} onClick={rebuild}
+                <button className="cd-btn" disabled={busy} onClick={rebuild}
                   title="Recompute every warehouse balance from the movement ledger. Always safe — the ledger is the source of truth and this only rebuilds the running totals from it.">
+                  <Icon name="refresh" size={16} />
                   {busy ? 'Recomputing…' : 'Recompute from ledger'}</button>
               </div>
-            </Section>
+            </div>
 
             {/* ---- Stores / POS, under the warehouse that supplies each ---- */}
-            <Section id="cd.stores" title="Stores / POS"
-              summary={`${stores.length} store(s)`}
-              actions={<button className="btn" style={{ padding: '2px 9px' }}
-                onClick={() => go && go('reports')}
-                title="Open the Stores / POS by Warehouse report">Report →</button>}>
-              <div className="tablewrap">
-                <table className="items">
-                  <thead><tr>
-                    <th>Store / POS</th><th>Code</th><th>Warehouse</th>
-                    <th>Trades in</th><th>Type</th>
-                    <th className="num">Tills</th><th>Status</th>
-                  </tr></thead>
-                  <tbody>
-                    {!stores.length && (
-                      <tr><td colSpan={7} className="small" style={{ padding: 16 }}>
-                        No stores yet. Add them under Locations.</td></tr>
-                    )}
-                    {stores.map((s) => (
-                      <tr key={s.id}>
-                        <td><b>{s.name}</b></td>
-                        <td className="mono small">{s.code || '—'}</td>
-                        <td className="small">{s.warehouse || '(not assigned)'}</td>
-                        <td className="small">{s.catalogue || '—'}</td>
-                        <td className="small" title={s.terminals
-                          ? 'Has a till, so it can bill'
-                          : 'No till — it holds stock but cannot bill'}>{s.type}</td>
-                        <td className="num">{s.terminals}</td>
-                        <td>{s.active
-                          ? <span className="badge confirmed">Active</span>
-                          : <span className="badge review">Closed</span>}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            <div className="cd-card">
+              <div className="cd-cardhead">
+                <Icon name="store" size={24} />
+                <h3>Stores / POS</h3>
+                <CdMenu label="Report" items={[
+                  { label: 'Open in Reports', hint: 'The Stores / POS by Warehouse report', run: () => go && go('reports') },
+                  { label: 'Download CSV', hint: 'This list, for Excel', run: storesCsv },
+                ]} />
+                <span className="spacer" />
+                <div className="cd-seg" role="tablist" aria-label="View">
+                  <button role="tab" aria-selected={storeView === 'list'} className={storeView === 'list' ? 'on' : ''}
+                    onClick={() => setStoreView('list')}><Icon name="list" size={16} /> List</button>
+                  <button role="tab" aria-selected={storeView === 'grid'} className={storeView === 'grid' ? 'on' : ''}
+                    onClick={() => setStoreView('grid')}><Icon name="grid" size={16} /> Grid</button>
+                </div>
               </div>
-              <div className="items-foot">
-                <span>{stores.length} store(s)</span>
-                <span>Σ tills <b>{sum(stores, (s) => s.terminals)}</b></span>
-              </div>
-            </Section>
+              {storeView === 'grid' ? (
+                <div className="cd-storegrid">
+                  {!stores.length && <div className="cd-none">No stores yet. Add them under Locations.</div>}
+                  {stores.map((x) => (
+                    <div key={x.id} className="cd-store">
+                      <div className="cd-store-top"><b>{x.name}</b><CdStatus active={x.active} /></div>
+                      <div className="cd-store-meta">{x.code || '—'} · {x.type}</div>
+                      <div className="cd-store-meta">{x.warehouse || '(not assigned)'} · {x.catalogue || '—'}</div>
+                      <div className="cd-store-meta">{x.terminals} till(s)</div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="cd-tablewrap">
+                  <table className="cd-table">
+                    <thead><tr>
+                      <th>Store / POS</th><th>Code</th><th>Warehouse</th>
+                      <th>Trades in</th><th>Type</th><th>Tills</th><th>Status</th>
+                    </tr></thead>
+                    <tbody>
+                      {!stores.length && (
+                        <tr><td colSpan={7} className="cd-none">No stores yet. Add them under Locations.</td></tr>
+                      )}
+                      {stores.map((x) => (
+                        <tr key={x.id}>
+                          <td className="cd-strong">{x.name}</td>
+                          <td>{x.code || '—'}</td>
+                          <td>{x.warehouse || '(not assigned)'}</td>
+                          <td>{x.catalogue || '—'}</td>
+                          <td title={x.terminals ? 'Has a till, so it can bill' : 'No till — it holds stock but cannot bill'}>{x.type}</td>
+                          <td>{x.terminals}</td>
+                          <td><CdStatus active={x.active} /></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
 
             {/* ---- What the shops sold, per branch ---- */}
             <Section id="cd.sales" title="POS Sales by Store"
@@ -16793,7 +17132,7 @@ const IN_STOCK_AUDIT = { physical_audit: 'qty' }
 
 //: The whole company-level menu. Anything not here needs a warehouse first.
 const COMPANY_LEVEL = new Set(['command', 'audit', 'central', 'locator', 'reports',
-                               'locations', 'users'])
+                               'locations', 'users', 'database'])
 
 //: Four ranked roles — services/users.py holds the same four, and everything is
 //: compared by RANK so the top one inherits every screen below it.
@@ -16871,6 +17210,9 @@ const MODULES = [
   // who may do what, the other what they did.
   { key: 'audit', icon: '📝', label: 'Audit Trail', blurb: 'Who did what, when and in which warehouse', min: 'admin' },
   { key: 'users', icon: '👤', label: 'Users & Access', blurb: 'Who can sign in, and how much of this they see', min: 'superadmin' },
+  // The client's own PostgreSQL, tested and inspected read-only before ESSA is
+  // deployed against it. Server configuration, so the super admin's.
+  { key: 'database', icon: '🗄', label: 'Database Connection', blurb: "Test and inspect the client's PostgreSQL — read-only", min: 'superadmin' },
 ]
 
 // ==========================================================================
@@ -16995,67 +17337,7 @@ function PosScreen({ screen, available, error, warehouse: wh, active = true }) {
 //  the shell needs forty of them, and a package several times the size of this
 //  set is not worth it for the chrome.
 // ==========================================================================
-const ICONS = {
-  dashboard: <><rect width="7" height="9" x="3" y="3" rx="1" /><rect width="7" height="5" x="14" y="3" rx="1" /><rect width="7" height="9" x="14" y="12" rx="1" /><rect width="7" height="5" x="3" y="16" rx="1" /></>,
-  grid: <><rect width="7" height="7" x="3" y="3" rx="1" /><rect width="7" height="7" x="14" y="3" rx="1" /><rect width="7" height="7" x="14" y="14" rx="1" /><rect width="7" height="7" x="3" y="14" rx="1" /></>,
-  search: <><circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" /></>,
-  spreadsheet: <><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /><path d="M8 13h2M14 13h2M8 17h2M14 17h2" /></>,
-  filetext: <><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /><path d="M10 9H8M16 13H8M16 17H8" /></>,
-  pin: <><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0" /><circle cx="12" cy="10" r="3" /></>,
-  users: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></>,
-  usercheck: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="m16 11 2 2 4-4" /></>,
-  cart: <><circle cx="8" cy="21" r="1" /><circle cx="19" cy="21" r="1" /><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12" /></>,
-  truck: <><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2" /><path d="M15 18H9" /><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14" /><circle cx="17" cy="18" r="2" /><circle cx="7" cy="18" r="2" /></>,
-  clipcheck: <><rect width="8" height="4" x="8" y="2" rx="1" /><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" /><path d="m9 14 2 2 4-4" /></>,
-  boxes: <><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" /><path d="m3.3 7 8.7 5 8.7-5M12 22V12" /></>,
-  shield: <><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /><path d="m9 12 2 2 4-4" /></>,
-  calc: <><rect width="16" height="20" x="4" y="2" rx="2" /><path d="M8 6h8M16 14v4M16 10h.01M12 10h.01M8 10h.01M12 14h.01M8 14h.01M12 18h.01M8 18h.01" /></>,
-  tag: <><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" /><circle cx="7.5" cy="7.5" r="1" /></>,
-  octagon: <><path d="M12 16h.01M12 8v4" /><path d="M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z" /></>,
-  qr: <><rect width="5" height="5" x="3" y="3" rx="1" /><rect width="5" height="5" x="16" y="3" rx="1" /><rect width="5" height="5" x="3" y="16" rx="1" /><path d="M21 16h-3a2 2 0 0 0-2 2v3M21 21v.01M12 7v3a2 2 0 0 1-2 2H7M3 12h.01M12 3h.01M12 16v.01M16 12h1M21 12v.01M12 21v-1" /></>,
-  printer: <><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" /><rect x="6" y="14" width="12" height="8" rx="1" /></>,
-  outward: <path d="m18 9-6-6-6 6M12 3v14M5 21h14" />,
-  inward: <path d="M12 17V3M6 11l6 6 6-6M19 21H5" />,
-  undo: <><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /></>,
-  rupee: <path d="M6 3h12M6 8h12M6 13l8.5 8M6 13h3M9 13c6.667 0 6.667-10 0-10" />,
-  factory: <><path d="M2 20a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8l-7 5V8l-7 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z" /><path d="M17 18h1M12 18h1M7 18h1" /></>,
-  sliders: <path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4" />,
-  book: <><path d="M12 7v14" /><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" /></>,
-  building: <><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z" /><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M10 6h4M10 10h4M10 14h4M10 18h4" /></>,
-  store: <><path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7" /><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" /><path d="M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4M2 7h20M22 7v3a2 2 0 0 1-2 2 2.7 2.7 0 0 1-2-1 2.7 2.7 0 0 1-2 1 2.7 2.7 0 0 1-2-1 2.7 2.7 0 0 1-2 1 2.7 2.7 0 0 1-2-1 2.7 2.7 0 0 1-2 1 2.7 2.7 0 0 1-2-1 2.7 2.7 0 0 1-2 1 2 2 0 0 1-2-2V7" /></>,
-  trending: <path d="M22 7 13.5 15.5 8.5 10.5 2 17M16 7h6v6" />,
-  card: <><rect width="20" height="14" x="2" y="5" rx="2" /><path d="M2 10h20" /></>,
-  receipt: <><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z" /><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8M12 17.5v-11" /></>,
-  scissors: <><circle cx="6" cy="6" r="3" /><path d="M8.12 8.12 12 12M20 4 8.12 15.88" /><circle cx="6" cy="18" r="3" /><path d="M14.8 14.8 20 20" /></>,
-  layers: <><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" /><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65M22 12.65l-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65" /></>,
-  percent: <><path d="M19 5 5 19" /><circle cx="6.5" cy="6.5" r="2.5" /><circle cx="17.5" cy="17.5" r="2.5" /></>,
-  x: <path d="M18 6 6 18M6 6l12 12" />,
-  pencil: <><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /><path d="m15 5 4 4" /></>,
-  trash: <><path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /><path d="M10 11v6M14 11v6" /></>,
-  panelClose: <><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 3v18M16 15l-3-3 3-3" /></>,
-  panelOpen: <><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 3v18M14 9l3 3-3 3" /></>,
-  chevron: <path d="m9 18 6-6-6-6" />,
-  menu: <path d="M4 12h16M4 6h16M4 18h16" />,
-  bell: <><path d="M10.268 21a2 2 0 0 0 3.464 0" /><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" /></>,
-  eye: <><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" /><circle cx="12" cy="12" r="3" /></>,
-  cpu: <><rect width="16" height="16" x="4" y="4" rx="2" /><rect width="6" height="6" x="9" y="9" rx="1" /><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2" /></>,
-  logout: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="m16 17 5-5-5-5M21 12H9" /></>,
-  upload: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m17 8-5-5-5 5M12 3v12" /></>,
-  plus: <path d="M5 12h14M12 5v14" />,
-  compass: <><circle cx="12" cy="12" r="10" /><path d="m16.24 7.76-1.8 5.41a2 2 0 0 1-1.27 1.27L7.76 16.24l1.8-5.41a2 2 0 0 1 1.27-1.27z" /></>,
-  history: <><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5M12 7v5l3.5 2" /></>,
-  sparkle: <><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" /><circle cx="12" cy="12" r="3" /></>,
-}
 
-function Icon({ name, size = 16, className }) {
-  return (
-    <svg className={'ico-svg' + (className ? ' ' + className : '')} width={size} height={size}
-      viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-      {ICONS[name] || ICONS.dashboard}
-    </svg>
-  )
-}
 
 // Which mark each screen wears in the sidebar, the palette and the module cards.
 const NAV_ICON = {
@@ -17066,7 +17348,7 @@ const NAV_ICON = {
   pricing: 'tag', deadstock: 'octagon', labels: 'qr', labelprint: 'printer',
   outward: 'outward', inward: 'inward', returns: 'undo', payments: 'rupee',
   reports: 'spreadsheet', suppliers: 'factory', masters: 'sliders', catalogues: 'book',
-  locations: 'pin', users: 'users',
+  locations: 'pin', users: 'users', database: 'database',
   'pos:home': 'dashboard', 'pos:floor': 'trending', 'pos:counter': 'card', 'pos:settlement': 'rupee',
   'pos:delivery': 'truck', 'pos:inventory': 'boxes', 'pos:audits': 'clipcheck',
   'pos:stock_inward': 'truck', 'pos:transfer_goods': 'truck',
@@ -17203,31 +17485,31 @@ function NavSidebar({ kind, context, items, tab, go, online, foot, drawer, onClo
 // new screen is never lost from the rail.
 const NAV_RAIL = {
   central: [
-    { key: 'home', label: 'Home', icon: 'dashboard', screens: ['command', 'central', 'pickwh'] },
-    { key: 'stock', label: 'Stock', icon: 'boxes', screens: ['locator'] },
-    { key: 'reports', label: 'Reports', icon: 'trending', screens: ['reports', 'audit'] },
-    { key: 'setup', label: 'Setup', icon: 'sliders', screens: ['locations', 'users'] },
+    { key: 'home', label: 'Home', icon: 'home', blurb: 'The whole company at a glance', screens: ['command', 'central', 'pickwh'] },
+    { key: 'stock', label: 'Stock', icon: 'boxes', blurb: 'Find any item across every building', screens: ['locator'] },
+    { key: 'reports', label: 'Reports', icon: 'trending', blurb: 'Registers, analysis and the audit trail', screens: ['reports', 'audit'] },
+    { key: 'setup', label: 'Setup', icon: 'sliders', blurb: 'Places, people and the database', screens: ['locations', 'users', 'database'] },
   ],
   warehouse: [
-    { key: 'home', label: 'Home', icon: 'dashboard', screens: ['dashboard'] },
-    { key: 'purchase', label: 'Purchase', icon: 'filetext',
+    { key: 'home', label: 'Home', icon: 'home', blurb: 'What needs doing in this warehouse today', screens: ['dashboard'] },
+    { key: 'purchase', label: 'Purchase', icon: 'filetext', blurb: 'Orders, consignments, supplier bills and payments',
       screens: ['purchase_orders', 'lr', 'documents', 'purchases', 'returns', 'payments', 'suppliers'] },
-    { key: 'stock', label: 'Stock', icon: 'boxes',
+    { key: 'stock', label: 'Stock', icon: 'boxes', blurb: 'What is on hand, where it is, and what it is worth',
       screens: ['inventory', 'locator', 'stock_audit', 'physical_audit', 'pricing', 'deadstock'] },
-    { key: 'transfers', label: 'Transfers', icon: 'truck', screens: ['outward', 'inward'] },
-    { key: 'labels', label: 'Labels', icon: 'qr', screens: ['labels', 'labelprint'] },
-    { key: 'reports', label: 'Reports', icon: 'trending', screens: ['reports', 'audit'] },
-    { key: 'setup', label: 'Setup', icon: 'sliders', screens: ['masters', 'catalogues', 'locations', 'users'] },
+    { key: 'transfers', label: 'Transfers', icon: 'truck', blurb: 'Goods leaving and arriving', screens: ['outward', 'inward'] },
+    { key: 'labels', label: 'Labels', icon: 'qr', blurb: 'Design and print QR labels', screens: ['labels', 'labelprint'] },
+    { key: 'reports', label: 'Reports', icon: 'trending', blurb: 'Registers, analysis and the audit trail', screens: ['reports', 'audit'] },
+    { key: 'setup', label: 'Setup', icon: 'sliders', blurb: 'Masters, catalogues, places and people', screens: ['masters', 'catalogues', 'locations', 'users', 'database'] },
   ],
   store: [
-    { key: 'home', label: 'Home', icon: 'dashboard', screens: ['pos:home'] },
-    { key: 'billing', label: 'Billing', icon: 'receipt',
+    { key: 'home', label: 'Home', icon: 'home', blurb: 'The store’s day at a glance', screens: ['pos:home'] },
+    { key: 'billing', label: 'Billing', icon: 'receipt', blurb: 'Selling, settling and handing goods over',
       screens: ['pos:floor', 'pos:counter', 'pos:settlement', 'pos:delivery', 'pos:invoices', 'pos:returns'] },
-    { key: 'stock', label: 'Stock', icon: 'boxes',
+    { key: 'stock', label: 'Stock', icon: 'boxes', blurb: 'The store’s own stock and counts',
       screens: ['pos:inventory', 'pos:stock_inward', 'pos:transfer_goods', 'pos:audits', 'pos:checker', 'pos:alterations'] },
-    { key: 'customers', label: 'Customers', icon: 'users', screens: ['pos:customers', 'pos:promotions'] },
-    { key: 'reports', label: 'Reports', icon: 'trending', screens: ['pos:reports'] },
-    { key: 'setup', label: 'Setup', icon: 'sliders', screens: ['pos:stores', 'pos:staff'] },
+    { key: 'customers', label: 'Customers', icon: 'users', blurb: 'Customers, loyalty and promotions', screens: ['pos:customers', 'pos:promotions'] },
+    { key: 'reports', label: 'Reports', icon: 'trending', blurb: 'Sales, tax and store registers', screens: ['pos:reports'] },
+    { key: 'setup', label: 'Setup', icon: 'sliders', blurb: 'Floors, tills and staff', screens: ['pos:stores', 'pos:staff'] },
   ],
 }
 // the rail's categories for one workspace, each holding the screens on offer
@@ -17275,6 +17557,43 @@ function CategoryPage({ group, context, tab, go, onClose }) {
           ))}
         </div>
       </div>
+    </div>
+  )
+}
+
+// The signed-in account, top right: avatar, role and username, and a ⌄ that
+// opens the account menu.
+function UserMenu({ user, role, onPassword, onKeys, onLogout }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef(null)
+  useEffect(() => {
+    if (!open) return undefined
+    const away = (e) => { if (!ref.current?.contains(e.target)) setOpen(false) }
+    const esc = (e) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', away)
+    document.addEventListener('keydown', esc)
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc) }
+  }, [open])
+  const label = ROLE_LABEL[role] || role
+  const pick = (f) => () => { setOpen(false); f() }
+  return (
+    <div className="th-usermenu" ref={ref}>
+      <button className="th-user" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}
+        title={`${user} · ${label}${ROLE_HELP[role] ? ' — ' + ROLE_HELP[role] : ''}`}>
+        <span className="th-avatar" aria-hidden="true">{initialsOf(user)}</span>
+        <span className="th-who">
+          <span className="th-role">{label}</span>
+          <span className="th-name">{user}</span>
+        </span>
+        <Icon name="chevdown" size={18} />
+      </button>
+      {open && (
+        <div className="th-umenu" role="menu">
+          <button role="menuitem" type="button" onClick={pick(onPassword)}><Icon name="key" size={16} /> Change password</button>
+          <button role="menuitem" type="button" onClick={pick(onKeys)}><Icon name="keyboard" size={16} /> Keyboard shortcuts <kbd>F1</kbd></button>
+          <button role="menuitem" type="button" className="out" onClick={pick(onLogout)}><Icon name="logout" size={16} /> Sign out</button>
+        </div>
+      )}
     </div>
   )
 }
@@ -17859,6 +18178,309 @@ function DashTile({ label, value, sub, tone, accent, hint, onClick }) {
   )
 }
 
+// The Central Dashboard's own tile: a round icon, the label, the figure, and a
+// line under it ("● Active" when `live`).
+// ---- Command Center pieces -------------------------------------------------
+// A smooth path through points (Catmull-Rom as cubic Béziers).
+function smoothPath(pts) {
+  if (!pts.length) return ''
+  let d = `M${pts[0][0]},${pts[0][1]}`
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2
+    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6]
+    const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6]
+    d += ` C${c1[0]},${c1[1]} ${c2[0]},${c2[1]} ${p2[0]},${p2[1]}`
+  }
+  return d
+}
+
+let _sparkId = 0
+function CcSpark({ values, color }) {
+  const id = useMemo(() => 'sp' + (++_sparkId), [])
+  if (!values || values.length < 2) return null
+  const w = 120, h = 56, lo = Math.min(...values), hi = Math.max(...values)
+  const span = hi - lo || 1
+  const pts = values.map((v, i) => [(i / (values.length - 1)) * w, h - 4 - ((v - lo) / span) * (h - 10)])
+  const line = smoothPath(pts)
+  return (
+    <svg className="cc2-spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden="true">
+      <defs><linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stopColor={color} stopOpacity=".12" /><stop offset="1" stopColor={color} stopOpacity=".12" />
+      </linearGradient></defs>
+      <path d={`${line} L${w},${h} L0,${h} Z`} fill={`url(#${id})`} />
+      <path d={line} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" />
+    </svg>
+  )
+}
+
+const CC_TONES = { green: '#1F7A55', blue: '#3B82C4', amber: '#E08A2B', teal: '#1F7A55' }
+
+function CcKpi({ icon, tone, label, value, delta, sub, spark, ring, hint, onClick }) {
+  const color = CC_TONES[tone] || CC_TONES.green
+  return (
+    <button className={'cc2-kpi k-' + tone} onClick={onClick} title={hint || label}
+      style={{ cursor: onClick ? 'pointer' : 'default' }}>
+      <span className="cc2-kic"><Icon name={icon} size={21} /></span>
+      <span className="cc2-ktx">
+        <span className="lbl">{label}</span>
+        <span className="val">{value}</span>
+        {delta ? (
+          <span className={'sub' + (delta.pct != null && !delta.up ? ' down' : '')}>
+            {delta.pct == null ? 'none the day before'
+              : <><Icon name="trending" size={13} /> {Math.abs(delta.pct)}% vs yesterday</>}
+          </span>
+        ) : <span className="sub plain">{sub}</span>}
+      </span>
+      {spark ? <CcSpark values={spark} color={color} />
+        : ring != null ? (
+          <svg className="cc2-ring" viewBox="0 0 44 44" aria-hidden="true">
+            <circle cx="22" cy="22" r="18" />
+            <circle cx="22" cy="22" r="18" className="on"
+              strokeDasharray={`${Math.max(0, Math.min(100, ring)) * 1.131} 113.1`} />
+          </svg>
+        ) : null}
+    </button>
+  )
+}
+
+function CcDelta({ delta }) {
+  if (!delta) return null
+  return (
+    <span className={'cc2-delta' + (delta.pct != null && !delta.up ? ' down' : '')}>
+      {delta.pct == null ? 'none the day before'
+        : <><Icon name="trending" size={13} /> {Math.abs(delta.pct)}% vs yesterday</>}
+    </span>
+  )
+}
+
+// Daily figures as rounded columns, the last (the day shown) in full colour.
+function CcBars({ values, labels }) {
+  if (!values || !values.length) return null
+  const max = Math.max(...values.map((v) => +v || 0), 0)
+  return (
+    <span className="cc2-bars">
+      <span className="cc2-bars-cols">
+        {values.map((v, i) => (
+          <i key={i} className={i === values.length - 1 ? 'now' : ''}
+            style={{ height: max ? Math.max(4, ((+v || 0) / max) * 100) + '%' : '4%' }}
+            title={`${labels?.[i] || ''}: ₹${money(+v || 0)}`} />
+        ))}
+      </span>
+      {labels && <span className="cc2-bars-axis"><span>{labels[0]}</span><span>{labels[labels.length - 1]}</span></span>}
+    </span>
+  )
+}
+
+function CcTile2({ icon, tone, label, value, delta, sub, bars, meter, hint, onClick }) {
+  const m = bars ? Math.max(...bars.map((x) => +x || 0), 0) : 0
+  return (
+    <button className={'cc2-t2 k-' + tone} onClick={onClick} title={hint || label}
+      style={{ cursor: onClick ? 'pointer' : 'default' }}>
+      <span className="t2-head"><span className="cc2-kic"><Icon name={icon} size={16} /></span>{label}</span>
+      <span className="t2-val">{value}</span>
+      {delta ? <CcDelta delta={delta} /> : <span className="t2-sub">{sub}</span>}
+      {bars ? <span className="t2-bars">{bars.map((v, i) => (
+        <i key={i} style={{ height: m ? Math.max(8, ((+v || 0) / m) * 100) + '%' : '8%' }} />))}</span>
+        : <span className="t2-meter"><i style={{ width: (meter != null ? Math.max(0, Math.min(100, meter)) : 100) + '%' }} /></span>}
+    </button>
+  )
+}
+
+function CcRow({ icon, tone, label, value, delta, sub, spark, ring, hint, onClick }) {
+  const color = CC_TONES[tone] || CC_TONES.green
+  return (
+    <button className={'cc2-srow k-' + tone} onClick={onClick} title={hint || label}
+      style={{ cursor: onClick ? 'pointer' : 'default' }}>
+      <span className="cc2-kic"><Icon name={icon} size={19} /></span>
+      <span className="cc2-stx">
+        <span className="lbl">{label}</span>
+        {delta ? <CcDelta delta={delta} /> : <span className="sub">{sub}</span>}
+      </span>
+      <span className="cc2-sval">{value}</span>
+      <span className="cc2-sgfx">
+        {spark ? <CcSpark values={spark} color={color} />
+          : ring != null ? (
+            <svg className="cc2-ring" viewBox="0 0 44 44" aria-hidden="true">
+              <circle cx="22" cy="22" r="18" />
+              <circle cx="22" cy="22" r="18" className="on"
+                strokeDasharray={`${Math.max(0, Math.min(100, ring)) * 1.131} 113.1`} />
+            </svg>
+          ) : null}
+      </span>
+    </button>
+  )
+}
+
+function CcBadge({ icon, tone, value, label, live, hint, onClick }) {
+  return (
+    <button className={'cc2-badge' + (tone ? ' m-' + tone : '')} onClick={onClick}
+      title={hint || (onClick ? `Open ${label}` : label)} style={{ cursor: onClick ? 'pointer' : 'default' }}>
+      <span className="cc2-bic"><Icon name={icon} size={16} /></span>
+      <b>{value}</b><span>{label}</span>{live && <i />}
+    </button>
+  )
+}
+
+function CcMini({ icon, tone, label, value, sub, live, hint, onClick }) {
+  return (
+    <button className={'cc2-mini' + (tone ? ' m-' + tone : '')} onClick={onClick}
+      title={hint || (onClick ? `Open ${label}` : label)} style={{ cursor: onClick ? 'pointer' : 'default' }}>
+      <span className="cc2-mic"><Icon name={icon} size={19} /></span>
+      <span className="cc2-mtx">
+        <span className="lbl">{label}</span>
+        <span className="val">{value}</span>
+        <span className="sub">{live && <i />}{sub}</span>
+      </span>
+    </button>
+  )
+}
+
+function CcInsights({ series, lowStock, short }) {
+  const sum = (a) => (a || []).reduce((t, v) => t + (+v || 0), 0)
+  const items = []
+  if (series?.sales) {
+    const half = Math.floor(series.sales.length / 2)
+    const prev = sum(series.sales.slice(0, half)), now = sum(series.sales.slice(half))
+    if (!prev && !now) items.push({ icon: 'info', tone: 'blue', title: 'No sales in the last 14 days', sub: 'nothing billed at the tills' })
+    else if (!prev) items.push({ icon: 'trending', tone: 'green', title: `Sales of ${short(now)} this week`, sub: 'none the week before' })
+    else {
+      const pct = Math.round(((now - prev) / prev) * 100)
+      items.push({ icon: 'trending', tone: pct >= 0 ? 'green' : 'red',
+        title: `Sales ${pct >= 0 ? 'increased' : 'decreased'} by ${Math.abs(pct)}%`, sub: 'compared to the week before' })
+    }
+  }
+  items.push(lowStock
+    ? { icon: 'alertcircle', tone: 'amber', title: `${n0(lowStock)} items are low in stock`, sub: 'across all stores' }
+    : { icon: 'checkcircle', tone: 'green', title: 'Nothing is low in stock', sub: 'across all stores' })
+  const ret = sum(series?.returns)
+  items.push(ret
+    ? { icon: 'undo', tone: 'blue', title: `${short(ret)} came back`, sub: 'returns and debit notes, last 14 days' }
+    : { icon: 'info', tone: 'blue', title: 'No returns recorded this period', sub: 'Great going!' })
+  return (
+    <div className="cc2-card cc2-insights">
+      <h3><span className="bulb"><Icon name="bulb" size={19} /></span>Quick Insights</h3>
+      {items.map((it) => (
+        <div key={it.title} className="cc2-ins">
+          <span className={'ii t-' + it.tone}><Icon name={it.icon} size={16} /></span>
+          <span><b>{it.title}</b><small>{it.sub}</small></span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// A fortnight as smooth lines, with an area under the first.
+function CcTrend({ title, note, labels, lines, unit }) {
+  const box = useRef(null)
+  const [w, setW] = useState(600)
+  useEffect(() => {
+    if (!box.current || typeof ResizeObserver === 'undefined') return undefined
+    const ro = new ResizeObserver(([e]) => setW(Math.max(280, Math.floor(e.contentRect.width))))
+    ro.observe(box.current)
+    return () => ro.disconnect()
+  }, [])
+  const h = 185, pad = { l: 40, r: 14, t: 10, b: 26 }
+  const all = lines.flatMap((l) => l.values.map((v) => +v || 0))
+  const rawMax = Math.max(1, ...all)
+  const step = rawMax <= 3 ? 1
+    : (() => { const s = rawMax / 3, m = 10 ** Math.floor(Math.log10(s)); return Math.ceil(s / m) * m })()
+  const max = step * 3
+  const x = (i) => pad.l + (labels.length < 2 ? 0 : (i / (labels.length - 1)) * (w - pad.l - pad.r))
+  const y = (v) => pad.t + (1 - (+v || 0) / max) * (h - pad.t - pad.b)
+  const fmt = (v) => (unit === '₹' ? compact(v) : compact(v))
+  const every = Math.max(1, Math.ceil(labels.length / 6))
+  return (
+    <>
+      <div className="cc2-charthead">
+        <div><h3>{title}</h3><p>{note}</p></div>
+        <span className="cc2-legend">{lines.map((l) => (
+          <span key={l.name}><i style={{ background: l.color }} />{l.name}</span>))}</span>
+      </div>
+      <div ref={box} className="cc2-plot">
+        <svg width={w} height={h} role="img" aria-label={title}>
+          <defs><linearGradient id="cc2area" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor={lines[0].color} stopOpacity=".1" />
+            <stop offset="1" stopColor={lines[0].color} stopOpacity=".1" />
+          </linearGradient></defs>
+          {[0, 1, 2, 3].map((t) => (
+            <g key={t}>
+              <line x1={pad.l} x2={w - pad.r} y1={y(t * step)} y2={y(t * step)} className="grid" />
+              <text x={pad.l - 10} y={y(t * step) + 4} textAnchor="end">{fmt(t * step)}</text>
+            </g>
+          ))}
+          {labels.map((l, i) => (i === labels.length - 1
+            || (i % every === 0 && labels.length - 1 - i >= Math.ceil(every * 0.7))) && (
+            <text key={l} x={x(i)} y={h - 6}
+              textAnchor={i === 0 ? 'start' : i === labels.length - 1 ? 'end' : 'middle'}>{l}</text>
+          ))}
+          {lines.map((l, li) => {
+            const pts = l.values.map((v, i) => [x(i), y(v)])
+            const d = smoothPath(pts)
+            return (
+              <g key={l.name}>
+                {li === 0 && <path d={`${d} L${x(labels.length - 1)},${y(0)} L${x(0)},${y(0)} Z`} fill="url(#cc2area)" />}
+                <path d={d} fill="none" stroke={l.color} strokeWidth="2.4" />
+                {pts.map(([px, py], i) => (
+                  <circle key={i} cx={px} cy={py} r="4" fill="#fff" stroke={l.color} strokeWidth="2">
+                    <title>{`${labels[i]} · ${l.name}: ${unit === '₹' ? '₹' + money(l.values[i] || 0) : fmtQty(l.values[i] || 0)}`}</title>
+                  </circle>
+                ))}
+              </g>
+            )
+          })}
+        </svg>
+      </div>
+    </>
+  )
+}
+
+function CdTile({ icon, label, value, sub, live, tone, hint, onClick }) {
+  return (
+    <button className={'cd-tile' + (tone ? ' ' + tone : '')} onClick={onClick}
+      title={hint || `Open ${label}`}>
+      <span className="cd-ic"><Icon name={icon} size={22} /></span>
+      <span className="cd-tx">
+        <span className="lbl">{label}</span>
+        <span className={'val' + (longValue(value) ? ' long' : '')}>{value}</span>
+        <span className={'sub' + (live ? ' live' : '')}>{live && <i />}{sub || ' '}</span>
+      </span>
+    </button>
+  )
+}
+
+function CdStatus({ active }) {
+  return <span className={'cd-status' + (active ? '' : ' off')}><i />{active ? 'ACTIVE' : 'CLOSED'}</span>
+}
+
+// A small button with a ⌄ that opens a list of actions under it.
+function CdMenu({ label, items, title }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef(null)
+  useEffect(() => {
+    if (!open) return undefined
+    const away = (e) => { if (!ref.current?.contains(e.target)) setOpen(false) }
+    const esc = (e) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', away)
+    document.addEventListener('keydown', esc)
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc) }
+  }, [open])
+  return (
+    <span className="cd-menu" ref={ref}>
+      <button className="cd-btn" aria-haspopup="menu" aria-expanded={open} title={title}
+        onClick={() => setOpen((o) => !o)}>{label} <Icon name="chevdown" size={16} /></button>
+      {open && (
+        <div className="cd-menu-list" role="menu">
+          {items.map((it) => (
+            <button key={it.label} role="menuitem" type="button"
+              onClick={() => { setOpen(false); it.run() }}>
+              <b>{it.label}</b>{it.hint && <small>{it.hint}</small>}</button>
+          ))}
+        </div>
+      )}
+    </span>
+  )
+}
+
 const sum = (rows, f) => rows.reduce((a, r) => a + (+f(r) || 0), 0)
 
 // The graphical half. Kept in its own component so its data is fetched only when
@@ -17968,64 +18590,43 @@ function DashDeadStock({ sum, open }) {
       actions={<button className="btn primary" style={{ padding: '3px 11px' }}
         onClick={() => open({ tab: 'register', status: 'dead' })}>Review dead stock</button>}>
 
-      {/* The notification management actually reads, with the two things they can
-          do about it beside it rather than in another module's menu. */}
-      <div className="warnbox" style={{ borderColor: 'var(--danger-line)', background: 'var(--danger-bg)', marginBottom: 14 }}>
-        <h4 style={{ border: 'none', margin: 0, color: 'var(--danger)' }}>
-          🔴 {dead.lines} product{dead.lines === 1 ? '' : 's'} have crossed {c.thresholds.dead} days without a sale
-        </h4>
-        <div className="small" style={{ color: 'var(--text-2)', marginTop: 4 }}>
-          {rupees(t.stock_value)} of stock value requires clearance review
-          {critical.lines ? <> · <b>{critical.lines}</b> of them unsold for {c.thresholds.critical}+ days</> : null}
-          {sum.pos && !sum.pos.available
-            ? <> · <b>the till is not readable here</b>, so these ages come from dispatches and receipts only</>
-            : null}
-        </div>
-        <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-          <button className="btn" onClick={() => open({ tab: 'register', status: 'dead' })}>Review dead stock</button>
-          <button className="btn" onClick={() => open({ tab: 'worksheet' })}>Clearance worksheets</button>
-          {critical.lines > 0 && (
-            <button className="btn" onClick={() => open({ tab: 'register', status: 'critical' })}>
-              {critical.lines} critical</button>
-          )}
-        </div>
+      {/* One quiet line: how much is dead, how bad, and the two ways in. */}
+      <div className="deadline">
+        <Icon name="alerttri" size={15} stroke={1.75} />
+        <span><b>{dead.lines}</b> product{dead.lines === 1 ? '' : 's'} unsold {c.thresholds.dead}+ days
+          {critical.lines ? <> · <b>{critical.lines}</b> past {c.thresholds.critical} days</> : null}
+          {c.approaching.lines ? <> · {c.approaching.lines} approaching</> : null}
+          {sum.pos && !sum.pos.available ? <> · till not readable — ages from dispatches only</> : null}</span>
+        <span className="spacer" />
+        <button className="linkbtn" onClick={() => open({ tab: 'worksheet' })}>Clearance worksheets</button>
+        {critical.lines > 0 && (
+          <button className="linkbtn" onClick={() => open({ tab: 'register', status: 'critical' })}>
+            View critical <Icon name="arrowright" size={13} /></button>
+        )}
       </div>
 
-      <div className="dgrid">
-        <DashTile label="Dead stock" value={dead.qty + ' pcs'} accent="stock" tone="warn"
-          sub={`${t.skus} SKU${t.skus === 1 ? '' : 's'} with no sale for ${c.thresholds.dead}+ days`}
-          hint="Open the Dead Stock Register"
+      <div className="dgrid deadtiles">
+        <DashTile label="Dead stock" value={dead.qty + ' pcs'} accent="stock"
+          sub={`${t.skus} SKUs`}
+          hint={`SKUs with no sale for ${c.thresholds.dead}+ days — open the Dead Stock Register`}
           onClick={() => open({ tab: 'register', status: 'dead' })} />
-        <DashTile label="Stock value" value={rupees(t.stock_value)} accent="money" tone="warn"
-          sub="locked — capital sitting on the shelf"
-          hint="Open the products holding it"
+        <DashTile label="Locked value" value={rupees(t.stock_value)} accent="money"
+          sub="at cost"
+          hint="Capital sitting on the shelf — open the products holding it"
           onClick={() => open({ tab: 'register', status: 'dead' })} />
-        <DashTile label="Clearance" value={rupees(t.expected_realisation)} accent="money"
-          sub="expected at the ladder's prices"
+        <DashTile label="Expected clearance" value={rupees(t.expected_realisation)} accent="money"
+          sub="at the ladder's prices"
           hint="Open the Clearance Worksheet"
           onClick={() => open({ tab: 'worksheet' })} />
         <DashTile label="Recovery" value={t.recovery_pct == null ? '—' : t.recovery_pct + '%'}
-          accent="adjust" sub="expected cash against what it cost"
-          hint="Open the Cash Impact"
+          accent="adjust" sub="of cost"
+          hint="Expected cash against what it cost — open the Cash Impact"
           onClick={() => open({ tab: 'cash' })} />
-        <DashTile label="Critical" value={critical.lines} accent="stock" tone={critical.lines ? 'warn' : ''}
-          sub={critical.lines
-            ? `unsold for ${c.thresholds.critical}+ days — ${rupees(critical.stock_value)}`
-            : 'nothing past the critical line'}
-          hint="Open the register filtered to the worst of it"
-          onClick={() => open({ tab: 'register', status: 'critical' })} />
-        <DashTile label="Approaching" value={c.approaching.lines} accent="stock"
-          tone={c.approaching.lines ? 'warn' : ''}
-          sub={c.approaching.lines
-            ? `quiet ${c.thresholds.approaching}+ days — dead within a month`
-            : 'nothing about to go dead'}
-          hint="Open the register filtered to what is about to go dead"
-          onClick={() => open({ tab: 'register', status: 'approaching' })} />
       </div>
 
-      <div className="vizgrid" style={{ marginTop: 16 }}>
+      <div className="vizgrid deadviz" style={{ marginTop: 16 }}>
         <ChartCard title="Dead stock by age"
-          note={`Pieces past ${c.thresholds.dead} days, by how long they have been still. One hue darkening, because the bands are an ordered scale.`}
+          note={`Pieces unsold past ${c.thresholds.dead} days`}
           columns={['Age band', 'Pieces', 'Lines', 'Stock value', 'Expected']}
           rows={(sum.by_bucket || []).map((b) => [b.bucket, b.qty, b.lines,
             money(b.stock_value), money(b.expected_realisation)])}>
@@ -18035,7 +18636,7 @@ function DashDeadStock({ sum, open }) {
         </ChartCard>
 
         <ChartCard title="Clearance performance"
-          note="What each month's worksheets promised against what the till has actually taken for those products, inside those dates. The gap is the shortfall, and it closes on its own as the goods sell."
+          note="Expected against realised, by month"
           legend={<Legend items={[{ label: 'Expected', color: VIZ[0] },
                                   { label: 'Realised', color: VIZ[1] }]} />}
           columns={['Month', 'Campaigns', 'Expected', 'Realised', 'Realised %', 'Sell-through %']}
@@ -18046,10 +18647,9 @@ function DashDeadStock({ sum, open }) {
             ? <GroupedBars labels={trend.map((r) => r.month)}
                 series={[{ name: 'Expected', values: trend.map((r) => r.expected) },
                          { name: 'Realised', values: trend.map((r) => r.actual) }]} unit="₹" />
-            : <div className="empty" style={{ margin: '20px 0', lineHeight: 1.6 }}>
-                No clearance worksheet has been run yet — so there is nothing to judge.<br />
-                <button className="btn" style={{ marginTop: 10 }}
-                  onClick={() => open({ tab: 'register', status: 'dead' })}>Build the first one</button>
+            : <div className="deadempty">
+                No clearance worksheet yet.
+                <button className="linkbtn" onClick={() => open({ tab: 'register', status: 'dead' })}>Build the first one <Icon name="arrowright" size={13} /></button>
               </div>}
         </ChartCard>
       </div>
@@ -18214,8 +18814,8 @@ function Dashboard({ modules, go, company, docs, refreshDocs, user, openDeadStoc
             className={'seg' + (view === 'graphical' ? ' on' : '')} onClick={() => setView('graphical')}
             title="The same warehouse as trends and shares over time">📈 Charts</button>
         </div>
-        <button className="btn" onClick={() => readCache.refresh(() => { refreshDocs(); load() })} disabled={busy}
-          title="Re-read every figure on this screen">{busy ? 'Refreshing…' : '↻ Refresh'}</button>
+        <button className="cd-refresh" onClick={() => readCache.refresh(() => { refreshDocs(); load() })} disabled={busy}
+          title="Re-read every figure on this screen"><Icon name="refresh" size={15} /> {busy ? 'Refreshing…' : 'Refresh'}</button>
       </div>
 
       <div className="dash">
@@ -19056,33 +19656,37 @@ export default function App() {
       <div className="topbar">
         <button className="th-icon th-menu" onClick={() => setNavOpen(true)}
           aria-label="Open navigation menu" title="Menu"><Icon name="menu" size={20} /></button>
-        <div className="th-brand">
+        <div className="th-brand" title={companyName}>
           <span className="th-logo" aria-hidden="true">E</span>
-          <div className="brand">ESSA AI <span>· Enterprise ERP</span>
-            <small>{companyName} — multi-warehouse inventory &amp; retail supply chain</small></div>
+          <div className="brand">ESSA AI <span>– Enterprise ERP</span></div>
         </div>
+        {/* Where you are: workspace › menu group › screen. The brand itself sits
+            at the top of the sidebar on a desktop-width window. */}
+        {(() => {
+          const grp = railGroups(ws, navItems).find((x) => x.items.some((m) => m.key === tab))
+          const place = ws === 'central' ? 'Central' : ws === 'store' ? `${here?.name} · Store` : here?.name
+          return (
+            <nav className="th-crumbs" aria-label="Breadcrumb">
+              <span className="th-crumb-ws">{place}</span>
+              {(catGroup || grp) && <><Icon name="chevron" size={13} />
+                <button type="button" onClick={() => setCatPage((catGroup || grp).key)}
+                  title={`Every screen in ${(catGroup || grp).label}`}>{(catGroup || grp).label}</button></>}
+              {!catGroup && tab && <><Icon name="chevron" size={13} /><span aria-current="page">{labelFor(tab)}</span></>}
+            </nav>
+          )
+        })()}
         <div className="spacer" />
         <button className="th-ctl th-search" onClick={() => setJumpOpen(true)}
           title="Jump to any screen (Ctrl + K)" aria-label="Jump to a screen">
-          <Icon name="search" size={14} /><span className="ph">Search screens…</span><kbd>Ctrl K</kbd>
+          <Icon name="search" size={16} stroke={1.75} /><span className="ph">Search screens…</span><kbd>Ctrl K</kbd>
         </button>
-        <button className="th-ctl th-keys" onClick={() => window.dispatchEvent(new Event('essa:kbhelp'))}
-          title="Keyboard shortcuts (F1)" aria-label="Keyboard shortcuts"><kbd>F1</kbd> Keys</button>
         <NotificationBell onOpen={() => setNotifsOpen(true)} tick={notifTick} />
-        <span className="th-div" aria-hidden="true" />
         {/* Who you are signed in as, and at what level. On a shared warehouse
             terminal the second half is the load-bearing one: it is the answer
-            to "why can I not see Reports today", visible without asking. */}
-        <button className="th-user" onClick={() => setShowPassword(true)}
-          title={`${user} · ${ROLE_LABEL[role] || role}${ROLE_HELP[role] ? ' — ' + ROLE_HELP[role] : ''}\nClick to change your password`}>
-          <span className="th-avatar" aria-hidden="true">{initialsOf(user)}</span>
-          <span className="th-who">
-            <span className="th-role">{ROLE_LABEL[role] || role}</span>
-            <span className="th-name">{user}</span>
-          </span>
-        </button>
-        <button className="th-icon th-logout" title={'Sign out of ' + user} aria-label="Sign out"
-          onClick={logout}><Icon name="logout" /></button>
+            to "why can I not see Reports today", visible without asking.
+            The ⌄ opens the account menu: password, shortcuts, sign out. */}
+        <UserMenu user={user} role={role} onPassword={() => setShowPassword(true)}
+          onKeys={() => window.dispatchEvent(new Event('essa:kbhelp'))} onLogout={logout} />
       </div>
 
       {/* 2. The context bar. WHERE YOU ARE, loud on purpose: every screen below
@@ -19093,7 +19697,7 @@ export default function App() {
           <button className="ctx-back" onClick={goBack} disabled={!backTarget}
             title={backTarget ? `Back to ${labelFor(backTarget)} (Alt+←)` : 'Nothing to go back to yet'}
             aria-label={backTarget ? `Back to ${labelFor(backTarget)}` : 'Back'}>
-            <span aria-hidden="true">←</span> Back</button>
+            <Icon name="chevleft" size={16} /> Back</button>
           <div className="wsseg" role="tablist" aria-label="Workspace">
             <button role="tab" aria-selected={wsShown === 'central'} className={wsShown === 'central' ? 'on' : ''}
               onClick={() => goWs('central')}
@@ -19141,14 +19745,17 @@ export default function App() {
           )}
         </div>
         <div className="ctx-right">
-          <span className="meta">
-            {ws === 'central' && <>Company: <b>{companyName}</b>
-              <span className="sep"> | </span>Signed in as <b>{ROLE_LABEL[role] || role}</b></>}
-            {ws === 'warehouse' && <>Code: <b className="mono">{here.code || '—'}</b>
-              <span className="sep"> | </span>Trades in: <b>{here.catalogue || '—'}</b>
-              <span className="sep"> | </span>Stores supplied: <b className="mono">{stores.length}</b></>}
-            {ws === 'store' && <>Warehouse: <b>{here.name}</b>
-              <span className="sep"> | </span>Stores: <b className="mono">{stores.length}</b></>}
+          <span className="meta ctx-metas">
+            {ws === 'central' && <>
+              <span className="ctx-meta"><Icon name="building" size={14} />Company <b>{companyName}</b></span>
+              <span className="ctx-meta"><Icon name="shield" size={14} />Signed in as <b>{ROLE_LABEL[role] || role}</b></span></>}
+            {ws === 'warehouse' && <>
+              <span className="ctx-meta"><Icon name="tag" size={14} />Code <b className="mono">{here.code || '—'}</b></span>
+              <span className="ctx-meta"><Icon name="layers" size={14} />Trades in <b>{here.catalogue || '—'}</b></span>
+              <span className="ctx-meta"><Icon name="store" size={14} />Stores supplied <b className="mono">{stores.length}</b></span></>}
+            {ws === 'store' && <>
+              <span className="ctx-meta"><Icon name="building" size={14} />Warehouse <b>{here.name}</b></span>
+              <span className="ctx-meta"><Icon name="store" size={14} />Stores <b className="mono">{stores.length}</b></span></>}
           </span>
           {/* Both of these CREATE AN INVOICE, and an invoice belongs to the
               warehouse whose desk keyed it — that is what stamps
@@ -19177,7 +19784,7 @@ export default function App() {
       <div className="shell">
       {/* the category rail; on a narrow window the same screens open from the
           menu button as a drawer (below) */}
-      <NavRail ws={ws} items={navItems} tab={tab} go={setTab} online={!!status} foot={navFoot} engines={engines}
+      <NavRail ws={ws} kind={navKind} items={navItems} tab={tab} go={setTab} online={!!status} foot={navFoot} engines={engines}
         context={navContext} onOpenGroup={(g) => setCatPage(g.key)} page={catGroup ? catPage : null} />
       <main className="shellmain">
       {catGroup && <CategoryPage group={catGroup} context={navContext} tab={tab}
@@ -19257,7 +19864,7 @@ export default function App() {
   function stashedScreen(x, on) {
     if (x.tab === 'command') return <CommandCenter go={setTab} toast={toast} user={user} role={role}
       onEnter={enterWarehouse} active={on} />
-    if (x.tab === 'central') return <CentralDashboard toast={toast} go={setTab} onEnter={enterWarehouse} active={on} />
+    if (x.tab === 'central') return <CentralDashboard toast={toast} go={setTab} onEnter={enterWarehouse} storeHome={storeHome} active={on} />
     if (x.tab === 'dashboard') return <Dashboard modules={modules} go={setTab} company={status?.company?.name}
       docs={docs} refreshDocs={refresh} user={user} openDeadStock={openDeadStock} here={x.wh} active={on} />
     if (x.tab === 'pos:home') return <PosScreen screen={POS_HOME} available={status?.pos?.available}
@@ -19376,13 +19983,15 @@ export default function App() {
       ) : k === 'audit' ? (
         <AuditTrail go={setTab} />
       ) : k === 'central' ? (
-        <CentralDashboard toast={toast} go={setTab} onEnter={enterWarehouse} />
+        <CentralDashboard toast={toast} go={setTab} onEnter={enterWarehouse} storeHome={storeHome} />
       ) : k === 'catalogues' ? (
         <Catalogues toast={toast} />
       ) : k === 'locations' ? (
         <Locations toast={toast} />
       ) : k === 'users' ? (
         <Users toast={toast} me={user} />
+      ) : k === 'database' ? (
+        <DatabaseConnection toast={toast} />
       ) : k === 'suppliers' ? (
         <Suppliers toast={toast} />
       ) : (

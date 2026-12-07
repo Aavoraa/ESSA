@@ -98,6 +98,7 @@ COLUMNS = [
     ("invoice_items", "promo_role", "VARCHAR(16)"),
     ("invoice_items", "promo_qty", "FLOAT"),
     ("invoice_items", "promo_value", "FLOAT"),
+    ("invoice_items", "piece_code", "TEXT"),       # the piece tag(s) scanned
     # Free goods kept after the purchase that earned them was returned.
     ("credit_notes", "promo_clawback", "FLOAT"),
     # Which storey a till stands on, and how a bill's number was built — see

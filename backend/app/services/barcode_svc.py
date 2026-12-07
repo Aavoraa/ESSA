@@ -222,8 +222,35 @@ def unit_qr_png(u, scale: int = 6) -> bytes:
     return qr_png(unit_qr_payload(u), scale=scale)
 
 
+#: SKU prefixes this install has renamed (old -> new), for tags printed before
+#: the rename: services/sku_prefix moved ESSA-00001 to TQ-00001, and a scan of an
+#: old ESSA-00001 or ESSA-00001-003 tag is retried under the new prefix. Carton
+#: codes (ESSA-B-…) were not renamed and are left alone.
+RENAMED_PREFIXES = {"ESSA-": "TQ-"}
+
+
+def renamed_code(code):
+    """The same scan under the new SKU prefix, or None when nothing was renamed.
+
+    Works on a bare code (ESSA-00001-003) and on a QR payload, where the code is
+    one of the |-separated fields (E1|1|ESSA-00001|…, EU1|ESSA-00001-003|…)."""
+    s = str(code or "")
+    for old, new in RENAMED_PREFIXES.items():
+        t = re.sub(r"(^|\|)" + re.escape(old) + r"(?!B-)", lambda m: m.group(1) + new, s, flags=re.I)
+        if t != s:
+            return t
+    return None
+
+
 def _resolve_unit_row(db, code):
     """The ProductUnit a scanned piece label refers to, or None."""
+    u = _unit_row(db, code)
+    if u is None and renamed_code(code):
+        u = _unit_row(db, renamed_code(code))
+    return u
+
+
+def _unit_row(db, code):
     payload = parse_unit_payload(code)
     if payload:
         code = payload.get("u") or ""
@@ -462,7 +489,16 @@ def product_qr_png(p, scale: int = 6) -> bytes:
 
 def resolve(db, code):
     """Fetch a product by QR payload, barcode, sku, or numeric id — the
-    system-wide lookup.
+    system-wide lookup. A tag printed before the SKU prefix changed is retried
+    under the new prefix (RENAMED_PREFIXES)."""
+    p = _resolve(db, code)
+    if p is None and renamed_code(code):
+        p = _resolve(db, renamed_code(code))
+    return p
+
+
+def _resolve(db, code):
+    """resolve() for one spelling of the code.
 
     A scanned QR resolves by the identifiers inside it (id, then sku, then
     barcode) so the caller always gets the LIVE record rather than the snapshot

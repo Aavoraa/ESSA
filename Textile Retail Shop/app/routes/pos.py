@@ -508,6 +508,25 @@ def api_staff():
                     "name": u.full_name, "role": u.role})
 
 
+def tq_code(product):
+    """The product's TQ code — the piece code the old system gave its garments,
+    kept on the warehouse's first TQ piece of it — or None. Prefers a piece
+    still in stock. Read straight from the warehouse's tables (same database);
+    a shop with no warehouse beside it simply has none."""
+    wid = getattr(product, "warehouse_id", None)
+    if not wid:
+        return None
+    try:
+        from sqlalchemy import text
+        row = db.session.execute(text(
+            "SELECT code FROM public.product_units WHERE product_id = :w AND code LIKE 'TQ%' "
+            "ORDER BY (status = 'in_stock') DESC, id LIMIT 1"), {"w": wid}).first()
+        return row[0] if row else None
+    except Exception:                       # no warehouse tables here
+        db.session.rollback()
+        return None
+
+
 @pos_bp.route("/api/product")
 @pos_bp.route("/api/product/<path:code>")
 @login_required
@@ -526,8 +545,15 @@ def api_product(code=None):
     p = warehouse_items.resolve_scan(code)
     if not p:
         return jsonify({"error": "not found"}), 404
+    # Which physical piece was scanned, when the tag names one: a unit QR
+    # carries it, and a bare code that is not the product's own is the piece's
+    # (e.g. TQ1011608). The bill prints it in place of the product code.
+    payload = warehouse_items.parse_payload(code)
+    piece = (payload or {}).get("unit_code") if payload else (
+        code if code not in (p.sku, p.barcode) else None)
+    piece = piece or tq_code(p)
     return jsonify({
-        "id": p.id, "sku": p.sku, "barcode": p.barcode, "name": p.name,
+        "id": p.id, "sku": p.sku, "barcode": p.barcode, "name": p.name, "piece": piece,
         "price": p.selling_price, "gst": p.gst_rate,
         "stock": p.stock_qty, "unit": p.unit, "hsn": p.hsn_code,
     })
@@ -795,6 +821,7 @@ def checkout():
                 gst_rate=product.gst_rate,
                 line_total=line_total, tax_amount=tax,
                 staff_id=seller.id,
+                piece_code=(str(it.get("piece") or "").strip()[:500] or tq_code(product)),
                 scheme_id=sch["scheme_id"] if sch else None,
                 scheme_pct=sch["pct"] if sch else None,
             )
@@ -1260,7 +1287,7 @@ def _receipt(inv):
         before = it.list_price if it.list_price is not None else (it.unit_price or 0)
         rows.append({
             "sno": n, "emp": seller.id if seller else "",
-            "barc": (p.barcode or p.sku) if p else "", "product": p.name if p else "—",
+            "barc": it.piece_code or (tq_code(p) if p else None) or ((p.barcode or p.sku) if p else ""), "product": p.name if p else "—",
             "mtr": it.quantity if metres else None, "qty": None if metres else it.quantity,
             "rate": round(before * gst, 2),
             "gross": round((it.quantity or 0) * before * gst, 2),

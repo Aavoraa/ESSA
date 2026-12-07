@@ -1,0 +1,65 @@
+ESSA - INSTALLING ON THE CLIENT'S SERVER (Windows 11 Pro + PostgreSQL 19)
+=========================================================================
+
+You get two files:
+  ESSA Server Setup.exe   for the ONE server PC (the PC with PostgreSQL)
+  ESSA.exe                the desktop app for every other PC (billing, office)
+
+Nothing else is needed: no Python, no Node.js, no source code. ESSA is installed
+compiled, with its own runtime, into  C:\Program Files\ESSA.
+
+NEEDS ON THE SERVER
+  - Windows 10/11 or Windows Server 2016+, 64-bit (the client: Windows 11 Pro)
+  - PostgreSQL (the client: 19) with the TAQUALIVE database, and its "postgres" password
+  - Microsoft Edge (built into Windows 11) or Google Chrome
+
+1. INSTALL
+   Double-click  ESSA Server Setup.exe  > Next > Install.
+   (Leave "Set up ESSA as this PC's server now" unticked on a first install.)
+   Everything below is in  Start > ESSA.
+
+2. CONVERT THE OLD SOFTWARE'S DATA (TAQUALIVE, 237 tables -> ESSA)
+   a. pgAdmin > right-click TAQUALIVE > Backup > Format "Custom"
+      > save as D:\migration\TAQUALIVE.backup   (TAQUALIVE itself is never changed)
+   b. pgAdmin > Databases > Create > Database...  name:  legacy_tqa
+   c. Start > ESSA > "ESSA command prompt (data conversion)", then type
+      (replace <pw> with the postgres password):
+        set LEGACY_DATABASE_URL=postgresql://postgres:<pw>@localhost:5432/legacy_tqa
+        set ESSA_DATABASE_URL=postgresql://postgres:<pw>@localhost:5432/essa
+        set TQA_TEMP_PASSWORD=<first sign-in password for every migrated user>
+        python migration\tqa\load_backup.pyc "D:\migration\TAQUALIVE.backup"
+        python migration\tqa\prepare_target.pyc --recreate --save-base
+        python migration\tqa\migrate.pyc
+        python migration\tqa\validate.pyc
+      validate must end with "no HARD check failed". Reports: C:\ProgramData\ESSA\migration-output
+   d. CLOSE that window (it holds the postgres password).
+   Allow a few hours for about 15 million rows.
+
+3. CONNECT THE DATABASE
+   Start > ESSA > right-click "1. Connect the database" > More > Run as administrator.
+   It asks for the postgres password (hidden, not saved) and creates ESSA's own login.
+
+4. MAKE IT THE SERVER
+   Start > ESSA > right-click "2. Set up the ESSA server" > More > Run as administrator.
+   ESSA starts with Windows (before anyone logs in), port 8000 opens for the shop
+   network, and it prints the address for the other PCs, e.g. http://192.168.1.10:8000
+   Desktop icons: "ESSA" and "Restart ESSA Server".
+
+5. WINDOWS SETTINGS ON THE SERVER
+   - Network = Private;  fixed IP (reserve it in the router)
+   - Windows Update active hours = shop hours, so it never restarts during billing
+
+6. EVERY OTHER PC
+   Copy ESSA.exe to the PC (e.g. the Desktop) and open it > "Connect to a server"
+   > type the address from step 4 (or press Find). Sign in with the password from 2c.
+
+7. BACKUPS
+   Start > ESSA > right-click "Backups - set up nightly" > Run as administrator
+   (every night 10:30 PM), then "Backups - back up now" once.
+
+UPDATING ESSA LATER
+   Run the new  ESSA Server Setup.exe  on the server. It stops ESSA, replaces the
+   program and starts it again. The data, settings (.env) and uploads are kept.
+
+If ESSA stops opening anywhere: double-click "Restart ESSA Server" on the server.
+Status: Start > ESSA > "ESSA status".     Log: C:\ProgramData\ESSA\server.log
